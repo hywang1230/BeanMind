@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from time import monotonic, sleep
 
 from fastapi.testclient import TestClient
 
@@ -18,7 +19,17 @@ def _create(client: TestClient, postings: list[dict], **extra):
         "tags": extra.get("tags", []),
         "links": extra.get("links", []),
     }
-    return client.post("/api/transactions", json=payload)
+    response = client.post("/api/transactions", json=payload)
+    if response.status_code == 201:
+        assert response.headers["X-Projection-State"] == "pending"
+        deadline = monotonic() + 5
+        while True:
+            state = client.get("/api/transactions/projection/status").json()["projection_state"]
+            if state == "ready":
+                break
+            assert state == "pending" and monotonic() < deadline, state
+            sleep(0.01)
+    return response
 
 
 def test_single_account_single_category_expense(core_api_client: TestClient):

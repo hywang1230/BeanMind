@@ -14,7 +14,9 @@ const apiClient: AxiosInstance = axios.create({
 })
 
 apiClient.interceptors.response.use(
-  response => response.data,
+  response => response.headers['x-projection-state'] === 'pending'
+    ? { ...response.data, projectionState: 'pending' }
+    : response.data,
   (error: AxiosError) => {
     const payload = (error.response?.data || {}) as Record<string, any>
     const detail = typeof payload.detail === 'object' ? payload.detail : undefined

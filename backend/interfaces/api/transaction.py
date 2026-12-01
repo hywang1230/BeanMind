@@ -2,12 +2,13 @@
 
 提供交易管理相关的 HTTP 接口。
 """
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import Request, Response, APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from typing import Optional, List
 
 from backend.config import settings, get_db
 from backend.interfaces.errors import ApiError
+from backend.infrastructure.persistence.beancount.ledger_write import writer_slot
 from backend.services.currency_catalog import CurrencyCatalogError, CurrencyCatalogService
 from backend.infrastructure.persistence.beancount.beancount_provider import BeancountServiceProvider
 from backend.infrastructure.persistence.beancount.repositories import TransactionRepositoryImpl, AccountRepositoryImpl
@@ -39,14 +40,18 @@ from backend.infrastructure.persistence.ledger_projection import (
 router = APIRouter(prefix="/api/transactions", tags=["交易管理"])
 
 
-def get_transaction_service(db: Session = Depends(get_db)) -> TransactionApplicationService:
+def get_transaction_service(request: Request, db: Session = Depends(get_db)) -> TransactionApplicationService:
     """
     获取交易应用服务
     
     依赖注入工厂函数。
     """
     # 获取共享的 Beancount 服务
-    beancount_service = BeancountServiceProvider.get_service(settings.LEDGER_FILE)
+    if request.method in {"POST", "PUT", "DELETE"}:
+        with writer_slot(settings.LEDGER_FILE):
+            beancount_service = BeancountServiceProvider.get_service(settings.LEDGER_FILE)
+    else:
+        beancount_service = BeancountServiceProvider.get_service(settings.LEDGER_FILE)
     
     # 创建仓储
     projection_service = LedgerProjectionService(db, settings.LEDGER_FILE)
@@ -90,6 +95,7 @@ def _require_posting_currencies(db: Session, postings: list[dict]) -> None:
 )
 def create_transaction(
     request: CreateTransactionRequest,
+    response: Response,
     transaction_service: TransactionApplicationService = Depends(get_transaction_service),
     db: Session = Depends(get_db),
 ):
@@ -103,6 +109,7 @@ def create_transaction(
         postings = [posting.model_dump() for posting in request.postings]
         _require_posting_currencies(db, postings)
 
+        transaction_service.transaction_repository.defer_projection = True
         transaction_dto = transaction_service.create_transaction(
             txn_date=request.date,
             description=request.description,
@@ -111,6 +118,7 @@ def create_transaction(
             tags=request.tags,
             links=request.links
         )
+        response.headers["X-Projection-State"] = "pending"
         return transaction_dto
     except CurrencyCatalogError as e:
         raise ApiError(400, e.code, str(e), e.details) from e

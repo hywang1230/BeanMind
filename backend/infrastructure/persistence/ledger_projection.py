@@ -41,6 +41,10 @@ class LedgerProjectionDirtyError(RuntimeError):
     code = "LEDGER_PROJECTION_DIRTY"
 
 
+class ProjectionSyncPending(LedgerProjectionDirtyError):
+    code = "LEDGER_PROJECTION_PENDING"
+
+
 class InvalidTransactionCursorError(ValueError):
     """交易游标非法。"""
 
@@ -734,13 +738,15 @@ class LedgerProjectionService:
         return self.status()
 
     def status(self) -> dict:
-        from backend.infrastructure.persistence.beancount.ledger_write import has_pending_write
+        from backend.infrastructure.persistence.beancount.ledger_write import has_pending_write, deferred_state
 
+        deferred = deferred_state(self.ledger_path)
         records = self.db.query(LedgerIndexFile).order_by(LedgerIndexFile.path).all()
-        ready = (bool(records) and not has_pending_write(self.ledger_path)
+        ready = (bool(records) and not deferred and not has_pending_write(self.ledger_path)
                  and all(record.status == PROJECTION_READY for record in records))
         return {
             "status": PROJECTION_READY if ready else PROJECTION_DIRTY,
+            "projection_state": "ready" if ready else deferred or deferred_state(self.ledger_path) or "failed",
             "transactions": self.db.query(LedgerTransaction).count(),
             "files": len(records),
             "errors": [
@@ -816,7 +822,10 @@ class LedgerProjectionService:
         return {"status": PROJECTION_READY, "consistent": True, "summary": actual}
 
     def assert_ready(self) -> None:
-        from backend.infrastructure.persistence.beancount.ledger_write import has_pending_write
+        from backend.infrastructure.persistence.beancount.ledger_write import has_pending_write, deferred_state
+
+        if deferred_state(self.ledger_path) == "pending":
+            raise ProjectionSyncPending("流水同步中")
 
         if has_pending_write(self.ledger_path):
             raise LedgerProjectionDirtyError("账本存在待恢复写入，查询投影不可用")

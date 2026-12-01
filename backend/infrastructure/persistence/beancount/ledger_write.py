@@ -82,6 +82,14 @@ class LedgerWriteConflict(LedgerWriteError):
     """An unexpected file state requires manual resolution."""
 
 
+class LedgerResultUnconfirmed(LedgerWriteError):
+    """A durable commit marker exists but the final source cannot be confirmed."""
+
+
+class LedgerSyncBusy(LedgerWriteConflict):
+    """The command has not touched the ledger."""
+
+
 class LedgerSourceUnsupported(LedgerWriteError):
     """The complete loader input cannot be bound to a reusable source graph."""
 
@@ -112,13 +120,16 @@ def load_ledger_file(filename, log_timings=None, log_errors=None, extra_validati
     return entries, errors, options
 
 
+def _ledger_mutex(ledger_path):
+    key = str(Path(ledger_path).resolve())
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(key, threading.RLock())
+
+
 @contextmanager
 def ledger_lock(ledger_path):
     """Coordinate every writer using the canonical main ledger path."""
-    key = str(Path(ledger_path).resolve())
-    with _LOCKS_GUARD:
-        lock = _LOCKS.setdefault(key, threading.RLock())
-    with lock:
+    with _ledger_mutex(ledger_path):
         yield
 
 
@@ -638,6 +649,79 @@ def _cleanup(ledger_path: Path, workspace: Path, manifest: dict):
         logger.warning("Ledger recovery cleanup deferred")
 
 
+def deferred_state(ledger_path):
+    """Atomic manifest reads do not wait behind the background indexer."""
+    path = Path(ledger_path).resolve()
+    if not has_pending_write(path):
+        return None
+    try:
+        _, manifest = _read_manifest(path)
+    except LedgerWriteConflict:
+        return None
+    if manifest.get("deferred") and manifest["stage"] == "FILES_COMMITTED":
+        return "failed" if manifest.get("refresh_failed") else "pending"
+    return None
+
+
+@contextmanager
+def writer_slot(ledger_path, timeout=0.5):
+    # Preserve the existing blocking semantics for ordinary synchronous writers.
+    # Bound only waits caused by a durably committed deferred operation.
+    lock = _ledger_mutex(ledger_path)
+    deadline = None
+    while True:
+        acquired = lock.acquire(timeout=0.025)
+        try:
+            pending = deferred_state(ledger_path) == "pending"
+            if acquired and not pending:
+                yield
+                return
+        finally:
+            if acquired:
+                lock.release()
+        if pending:
+            if deadline is None:
+                deadline = time.monotonic() + timeout
+            if time.monotonic() >= deadline:
+                raise LedgerSyncBusy("流水同步中，本次未写入，请稍后再试")
+        if acquired:
+            time.sleep(0.01)
+
+
+def _start_projection_worker(path, workspace, manifest, parsed_files, refresh):
+    operation = manifest["operation"]
+
+    def run():
+        with ledger_lock(path):
+            if not has_pending_write(path):
+                return
+            _, current = _read_manifest(path)
+            if current["operation"] != operation:
+                return  # recovery already completed this operation
+            try:
+                assert_ledger_readable(path)
+                refresh(parsed_files)
+                assert_ledger_readable(path)
+                _cleanup(path, workspace, current)
+                if has_pending_write(path):
+                    raise LedgerWriteError("Deferred marker cleanup failed")
+            except Exception:
+                logger.error("Deferred projection requires recovery")
+                current["refresh_failed"] = True
+                _save_manifest(workspace, current)
+                return
+            # Only publish after final source verification and marker cleanup.
+            if parsed_files.candidate_snapshot is not None and parsed_files.projection_receipt is not None:
+                from .beancount_provider import BeancountServiceProvider
+                BeancountServiceProvider.publish(parsed_files.candidate_snapshot, parsed_files.projection_receipt)
+
+    try:
+        threading.Thread(target=run, name="ledger-projection", daemon=True).start()
+    except RuntimeError:
+        manifest["refresh_failed"] = True
+        _save_manifest(workspace, manifest)
+
+
 def recover_ledger_write(ledger_path, rebuild_callback: Callable[[], None]) -> bool:
     """Recover interrupted files, then rebuild the projection before clearing the marker."""
     ledger_path = Path(ledger_path).resolve()
@@ -668,6 +752,7 @@ def commit_ledger_files(
     *,
     before_commit: Callable[[], None],
     after_commit: Callable[[ParsedFiles], None],
+    deferred_refresh: Callable[[ParsedFiles], None] | None = None,
     expected_fingerprints: dict[Path, Fingerprint | None] | None = None,
     validation_context: tuple[list, dict] | None = None,
 ) -> bool:
@@ -707,6 +792,8 @@ def commit_ledger_files(
             "stage": "PREPARED",
             "files": [],
         }
+        if deferred_refresh is not None:
+            manifest["deferred"] = True
         candidates = {}
         prepared = False
         try:
@@ -784,6 +871,18 @@ def commit_ledger_files(
             parsed_files = ValidatedFiles({
                 path: (entries, file_fingerprint(Path(path))) for path, entries in parsed.items()
             }, snapshot)
+            if deferred_refresh is not None:
+                try:
+                    assert_ledger_readable(ledger_path)
+                    _start_projection_worker(ledger_path, workspace, manifest, parsed_files, deferred_refresh)
+                except (LedgerWriteError, OSError) as exc:
+                    manifest["refresh_failed"] = True
+                    try:
+                        _save_manifest(workspace, manifest)
+                    except OSError:
+                        logger.error("Unable to record deferred projection failure")
+                    raise LedgerResultUnconfirmed("请核对账本，勿重复提交") from exc
+                return False  # committed; the worker owns manifest cleanup
             try:
                 after_commit(parsed_files)
             except Exception:

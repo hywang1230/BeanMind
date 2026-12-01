@@ -55,3 +55,4 @@ docs
 .harness
 .workflow
 harness/
+.alma-snapshots
