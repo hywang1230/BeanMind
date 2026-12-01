@@ -20,7 +20,7 @@ from backend.infrastructure.persistence.beancount.ledger_write import (
     LedgerWriteError,
     commit_ledger_files,
     has_pending_write,
-    ledger_lock,
+    writer_slot,
 )
 from backend.infrastructure.persistence.ledger_projection import LedgerProjectionService
 from backend.services.currency_catalog import CurrencyCatalogService
@@ -267,7 +267,7 @@ class MonthlyExchangeRateService:
         cny_rates: dict[str, Decimal],
     ) -> dict[str, Any]:
         ledger_path = self.ledger_path.resolve()
-        with ledger_lock(ledger_path):
+        with writer_slot(ledger_path):
             if has_pending_write(ledger_path):
                 raise LedgerWriteConflict("Pending ledger recovery blocks new writes")
             beancount = BeancountServiceProvider.get_service(ledger_path)

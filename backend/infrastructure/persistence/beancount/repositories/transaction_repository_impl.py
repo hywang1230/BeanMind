@@ -27,7 +27,7 @@ from backend.infrastructure.persistence.ledger_projection import (
     LedgerProjectionService, LedgerProjectionDirtyError, _fingerprint, _content_hash,
 )
 from backend.infrastructure.persistence.beancount.ledger_write import (
-    ledger_lock, commit_ledger_files, has_pending_write,
+    ledger_lock, writer_slot, commit_ledger_files, has_pending_write,
 )
 
 
@@ -81,6 +81,7 @@ class TransactionRepositoryImpl(TransactionRepository):
         self.projection_service = projection_service
         self._transactions_cache: Dict[str, Transaction] = {}
         self._cache_loaded = False
+        self.defer_projection = False
         self._command_depth = 0
         self._source_snapshots = {}
         self._source_fingerprints = {}
@@ -91,7 +92,7 @@ class TransactionRepositoryImpl(TransactionRepository):
     def command_context(self, account_repository=None):
         """锁内刷新依赖，避免使用等待锁之前取得的源位置和账户状态。"""
         started = time.perf_counter()
-        with ledger_lock(self.beancount_service.ledger_path):
+        with writer_slot(self.beancount_service.ledger_path):
             if self._command_depth:
                 yield
                 return
@@ -636,10 +637,23 @@ class TransactionRepositoryImpl(TransactionRepository):
                     changes, parsed_files=parsed_files,
                     candidate_snapshot=parsed_files.candidate_snapshot,
                 )
+        options = {}
+        if self.defer_projection and self.projection_service is not None:
+            # Capture only immutable paths and an engine, never request-bound ORM objects.
+            engine = self.db_session.get_bind().engine
+            ledger = self.beancount_service.ledger_path
+            paths = tuple(changes)
+
+            def refresh_in_worker(parsed):
+                with Session(engine, autoflush=False) as db:
+                    LedgerProjectionService(db, ledger).refresh_files(
+                        paths, parsed_files=parsed, candidate_snapshot=parsed.candidate_snapshot,
+                    )
+            options["deferred_refresh"] = refresh_in_worker
         try:
             committed = commit_ledger_files(
                 self.beancount_service.ledger_path, changes,
-                before_commit=before_commit, after_commit=after_commit,
+                before_commit=before_commit, after_commit=after_commit, **options,
                 expected_fingerprints={str(path): self._source_fingerprints[path] for path in changes},
                 validation_context=(self.beancount_service.entries, self.beancount_service.options),
             )

@@ -129,6 +129,7 @@ def run_worker(size, iterations, id_mode, positions, plugin_mode="none", global_
         from fastapi.testclient import TestClient
         from sqlalchemy import create_engine, event
         from sqlalchemy.orm import sessionmaker
+        from backend.infrastructure.persistence.beancount.ledger_write import writer_slot, has_pending_write
         from backend.config import settings
         from backend.config.dependencies import engine, SessionLocal
         from backend.infrastructure.persistence.db.models import Base, LedgerTransaction
@@ -222,6 +223,12 @@ def run_worker(size, iterations, id_mode, positions, plugin_mode="none", global_
                     started = time.perf_counter()
                     response = client.request(method, url, json=body)
                     elapsed = (time.perf_counter() - started) * 1000
+                    if response.headers.get("X-Projection-State") == "pending":
+                        # HTTP latency ends at acknowledgement. Attribute background SQL,
+                        # provider publication and loader phases to the same sample.
+                        with writer_slot(settings.LEDGER_FILE, timeout=60):
+                            if has_pending_write(settings.LEDGER_FILE):
+                                raise RuntimeError("benchmark projection failed")
                     counts = dict(sql_counts)
                     phases = dict(phase_samples)
                     states = dict(phase_states)

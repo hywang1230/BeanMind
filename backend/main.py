@@ -93,7 +93,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="BeanMind API",
     description="基于 Beancount 的单机个人财务系统",
-    version="4.0.6",
+    version="4.0.7",
     debug=settings.DEBUG,
     lifespan=lifespan,
 )
@@ -106,6 +106,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Projection-State"],
 )
 
 
@@ -117,12 +118,18 @@ def handle_api_error(request: Request, error: ApiError):
     )
 
 
-from backend.infrastructure.persistence.beancount.ledger_write import LedgerWriteError, LedgerWriteConflict
+from backend.infrastructure.persistence.beancount.ledger_write import (
+    LedgerWriteError, LedgerWriteConflict, LedgerSyncBusy, LedgerResultUnconfirmed,
+)
 from backend.infrastructure.persistence.ledger_projection import LedgerProjectionDirtyError
 
 
 @app.exception_handler(LedgerWriteError)
 def handle_ledger_write_error(request: Request, error: LedgerWriteError):
+    if isinstance(error, LedgerResultUnconfirmed):
+        return JSONResponse(status_code=503, content={"code": "TRANSACTION_RESULT_UNCONFIRMED", "message": str(error)})
+    if isinstance(error, LedgerSyncBusy):
+        return JSONResponse(status_code=409, content={"code": "LEDGER_SYNC_BUSY", "message": str(error)})
     conflict = isinstance(error, LedgerWriteConflict)
     return JSONResponse(
         status_code=409 if conflict else 503,
@@ -164,7 +171,7 @@ for router in (
 
 @app.get("/api")
 def read_root():
-    return {"message": "Welcome to BeanMind API", "version": "4.0.6", "status": "healthy"}
+    return {"message": "Welcome to BeanMind API", "version": "4.0.7", "status": "healthy"}
 
 
 @app.get("/health")

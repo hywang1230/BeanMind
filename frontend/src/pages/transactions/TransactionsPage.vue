@@ -11,7 +11,11 @@
       <AccountPicker v-model="filters.account" :accounts="accounts" label="账户" clearable :error="accountError" @change="applyFilters" />
       </van-cell-group>
     </div>
-    <div v-if="loading && !items.length" class="state-card"><van-loading>加载中</van-loading></div>
+    <div v-if="pendingProjection" class="state-card" role="status">
+      {{ syncMessage || '流水同步中' }}
+      <van-button v-if="syncMessage" size="small" @click="startPolling">重新查询</van-button>
+    </div>
+    <div v-else-if="loading && !items.length" class="state-card"><van-loading>加载中</van-loading></div>
     <van-empty v-else-if="error && !items.length" image="error" :description="error"><van-button type="primary" size="small" @click="load(true)">重试</van-button></van-empty>
     <van-empty v-else-if="!items.length" description="暂无交易"><van-button type="primary" size="small" to="/transactions/new">开始记账</van-button></van-empty>
     <van-cell-group v-else inset class="transaction-list">
@@ -27,7 +31,7 @@
         <template #value><span :class="amountClass(item)">{{ amount(item) }}</span></template>
       </van-cell>
     </van-cell-group>
-    <div v-if="items.length" class="list-footer">
+    <div v-if="!pendingProjection && items.length" class="list-footer">
       <van-loading v-if="loadingMore" size="20px">加载中</van-loading>
       <div v-else-if="error" class="load-more-error">
         <span>{{ error }}</span>
@@ -43,7 +47,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onActivated, onMounted, reactive, ref, watch } from 'vue'
+import { nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { accountsApi, type Account } from '../../api/accounts'
 import { transactionsApi, type Transaction, type TransactionsQuery } from '../../api/transactions'
@@ -51,6 +55,7 @@ import type { ApiError } from '../../api/client'
 import AccountPicker from '../../components/AccountPicker.vue'
 import DateRangePickerField from '../../components/DateRangePickerField.vue'
 import SelectPickerField from '../../components/SelectPickerField.vue'
+import { pendingProjection, markProjectionPending } from '../../stores/projectionSync'
 import { accountShortLabel } from '../../utils/accountTree'
 
 defineOptions({ name: 'TransactionsPage' })
@@ -77,25 +82,83 @@ const items = ref<Transaction[]>([]); const cursor = ref<string | null>(null); c
 const loading = ref(false); const loadingMore = ref(false); const refreshing = ref(false); const error = ref('')
 const accounts = ref<Account[]>([]); const accountError = ref('')
 const scrollContainer = ref<HTMLElement | null>(null)
+let listRevision = 0
 let savedScrollTop = 0
+const syncMessage = ref('')
+let active = false
+let controller: AbortController | undefined
+let timer: ReturnType<typeof setTimeout> | undefined
+function stopPolling() {
+  controller?.abort()
+  controller = undefined
+  clearTimeout(timer)
+}
+function startPolling() {
+  stopPolling()
+  if (!active || !pendingProjection.value) return
+  const generation = pendingProjection.value
+  const { signal } = controller = new AbortController()
+  const deadline = Date.now() + 10000
+  syncMessage.value = ''
+  const poll = async () => {
+    try {
+      const status = await transactionsApi.getProjectionStatus(signal)
+      if (signal.aborted || pendingProjection.value !== generation) return
+      if (status.projection_state === 'ready') {
+        items.value = []; cursor.value = null; hasMore.value = false
+        pendingProjection.value = 0
+        await load(true)
+        return
+      }
+      if (status.projection_state === 'failed') {
+        syncMessage.value = '流水索引需恢复，请勿重复记账'
+        return
+      }
+    } catch { if (signal.aborted) return }
+    if (Date.now() >= deadline) syncMessage.value = '暂未确认流水同步完成，请勿重复记账'
+    else timer = setTimeout(poll, 300)
+  }
+  void poll()
+}
+watch(pendingProjection, generation => { if (generation) { ++listRevision; startPolling() } })
+onDeactivated(() => { active = false; stopPolling() })
+onBeforeUnmount(() => { active = false; stopPolling() })
 function query(): TransactionsQuery { return { limit: 20, description: filters.description || undefined, transaction_type: filters.transaction_type as TransactionsQuery['transaction_type'] || undefined, start_date: filters.start_date || undefined, end_date: filters.end_date || undefined, account: filters.account || undefined } }
 async function load(reset = true, options: { silent?: boolean } = {}) {
+  if (pendingProjection.value) return
+  const revision = ++listRevision
   if (!options.silent) loading.value = true
   error.value = ''
   try {
     const page = await transactionsApi.getTransactions(query())
+    if (revision !== listRevision) return
     items.value = page.items
     cursor.value = page.next_cursor
     hasMore.value = page.has_more
   } catch (reason) {
+    if (revision !== listRevision) return
+    if ((reason as ApiError).code === 'LEDGER_PROJECTION_PENDING') markProjectionPending()
     error.value = (reason as ApiError).message
     if (reset) items.value = []
   } finally {
-    if (!options.silent) loading.value = false
+    if (!options.silent && revision === listRevision) loading.value = false
   }
 }
 async function loadAccounts() { accountError.value = ''; try { accounts.value = await accountsApi.getAccounts() } catch (reason) { accountError.value = (reason as ApiError).message } }
-async function loadMore() { if (!cursor.value || loadingMore.value) return; loadingMore.value = true; error.value = ''; try { const page = await transactionsApi.getTransactions({ ...query(), cursor: cursor.value }); items.value.push(...page.items); cursor.value = page.next_cursor; hasMore.value = page.has_more } catch (reason) { error.value = (reason as ApiError).message } finally { loadingMore.value = false } }
+async function loadMore() {
+  if (pendingProjection.value || !cursor.value || loadingMore.value) return
+  const revision = listRevision
+  loadingMore.value = true; error.value = ''
+  try {
+    const page = await transactionsApi.getTransactions({ ...query(), cursor: cursor.value })
+    if (revision !== listRevision) return
+    items.value.push(...page.items); cursor.value = page.next_cursor; hasMore.value = page.has_more
+  } catch (reason) {
+    if (revision !== listRevision) return
+    if ((reason as ApiError).code === 'LEDGER_PROJECTION_PENDING') markProjectionPending()
+    error.value = (reason as ApiError).message
+  } finally { loadingMore.value = false }
+}
 function onScroll(event: Event) {
   const target = event.currentTarget as HTMLElement
   savedScrollTop = target.scrollTop
@@ -142,8 +205,10 @@ function amountClass(item: Transaction) {
   const hasPositive = values.some(value => !value.startsWith('-'))
   return hasNegative === hasPositive ? '' : hasNegative ? 'negative' : 'positive'
 }
-onMounted(() => { load(true); loadAccounts() })
+onMounted(() => { active = true; if (pendingProjection.value) startPolling(); else load(true); loadAccounts() })
 onActivated(async () => {
+  if (!active && pendingProjection.value) { active = true; startPolling() }
+  active = true
   await nextTick()
   if (scrollContainer.value) scrollContainer.value.scrollTop = savedScrollTop
 })

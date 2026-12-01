@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { accountsApi } from '../../api/accounts'
 import { transactionsApi, type Transaction } from '../../api/transactions'
+import { pendingProjection, markProjectionPending } from '../../stores/projectionSync'
 import AccountPicker from '../../components/AccountPicker.vue'
 import DateRangePickerField from '../../components/DateRangePickerField.vue'
 import TransactionsPage from './TransactionsPage.vue'
@@ -14,7 +15,7 @@ const listQuery = { transaction_type: 'expense', account: 'Expenses:Food', start
 const route = reactive<{ path: string; query: Record<string, string> }>({ path: '/transactions', query: { ...listQuery } })
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ replace }) }))
 vi.mock('../../api/accounts', () => ({ accountsApi: { getAccounts: vi.fn() } }))
-vi.mock('../../api/transactions', () => ({ transactionsApi: { getTransactions: vi.fn() } }))
+vi.mock('../../api/transactions', () => ({ transactionsApi: { getTransactions: vi.fn(), getProjectionStatus: vi.fn() } }))
 enableAutoUnmount(afterEach)
 
 const item: Transaction = {
@@ -26,6 +27,7 @@ const item: Transaction = {
 describe('TransactionsPage', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    pendingProjection.value = 0
     route.path = '/transactions'
     route.query = { ...listQuery }
     vi.mocked(accountsApi.getAccounts).mockResolvedValue([
@@ -36,6 +38,32 @@ describe('TransactionsPage', () => {
       route.path = path
       route.query = query
     })
+  })
+
+  it('hides stale rows, then loads exactly once after confirmation', async () => {
+    markProjectionPending()
+    let finish!: (value: { projection_state: 'ready' }) => void
+    vi.mocked(transactionsApi.getProjectionStatus).mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    vi.mocked(transactionsApi.getTransactions).mockResolvedValue({ items: [item], next_cursor: null, has_more: false })
+    const wrapper = mount(TransactionsPage, { global: { plugins: [Vant] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('流水同步中')
+    expect(wrapper.text()).not.toContain('暂无交易')
+    expect(transactionsApi.getTransactions).not.toHaveBeenCalled()
+    finish({ projection_state: 'ready' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('午餐')
+    expect(transactionsApi.getTransactions).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels outstanding status reads on exit', async () => {
+    markProjectionPending()
+    vi.mocked(transactionsApi.getProjectionStatus).mockImplementation(() => new Promise(() => {}))
+    const wrapper = mount(TransactionsPage, { global: { plugins: [Vant] } })
+    const signal = vi.mocked(transactionsApi.getProjectionStatus).mock.calls[0]![0]!
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    expect(transactionsApi.getTransactions).not.toHaveBeenCalled()
   })
 
   it('restores URL filters and appends the next cursor page when scrolling near the bottom', async () => {

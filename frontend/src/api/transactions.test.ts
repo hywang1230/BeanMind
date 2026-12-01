@@ -51,6 +51,12 @@ describe('transaction write transport', () => {
     await expect(transactionsApi.createTransaction(payload)).rejects.toMatchObject({ code: expected })
   })
 
+  it('preserves a confirmed save and its pending projection header', async () => {
+    apiClient.defaults.adapter = async config => ({ status: 201, statusText: 'Created', config,
+      headers: { 'x-projection-state': 'pending' }, data: { id: 'saved' } })
+    await expect(transactionsApi.createTransaction(payload)).resolves.toEqual({ id: 'saved', projectionState: 'pending' })
+  })
+
   it('preserves explicit server business errors', async () => {
     apiClient.defaults.adapter = config => Promise.reject(new AxiosError('invalid', 'ERR_BAD_REQUEST', config, {}, {
       data: { code: 'INVALID_TRANSACTION', message: '不平衡' }, status: 400, statusText: '', headers: {}, config,

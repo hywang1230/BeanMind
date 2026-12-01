@@ -9,6 +9,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { markProjectionPending } from '../../stores/projectionSync'
 import { useRouter } from 'vue-router'
 import { showSuccessToast } from 'vant'
 import type { ApiError } from '../../api/client'
@@ -32,10 +33,12 @@ async function save(value: CreateTransactionRequest) {
   loading.value = true
   error.value = ''
   try {
-    await transactionsApi.createTransaction(value)
+    const saved = await transactionsApi.createTransaction(value)
+    const syncing = saved?.projectionState === 'pending'
+    if (syncing) markProjectionPending()
     draftStore.clear()
     formRef.value?.resetForNextEntry({ lastPayee: value.payee })
-    showSuccessToast('已保存，可继续记账')
+    showSuccessToast(syncing ? '已记账，流水同步中' : '已保存，可继续记账')
   } catch (reason) {
     const failure = reason as ApiError
     if (failure.code === 'TRANSACTION_RESULT_UNCONFIRMED') draftStore.unconfirmed = 'create'

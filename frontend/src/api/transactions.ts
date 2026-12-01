@@ -24,6 +24,7 @@ export type DisplayAmount = {
 
 export type Transaction = {
     id: string
+    projectionState?: 'pending'
     date: string
     description?: string
     payee?: string
@@ -73,6 +74,10 @@ export type TransactionStatistics = {
 }
 
 export const transactionsApi = {
+    getProjectionStatus(signal?: AbortSignal): Promise<{ projection_state: 'ready' | 'pending' | 'failed' }> {
+        return apiClient.get('/api/transactions/projection/status', { signal, timeout: 2000 })
+    },
+
     // 获取交易列表
     getTransactions(query: TransactionsQuery = {}): Promise<TransactionsResponse> {
         return apiClient.get('/api/transactions', { params: query })
