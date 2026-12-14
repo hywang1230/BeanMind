@@ -300,6 +300,10 @@ function openCreate() {
   showEditor.value = true
 }
 function openEdit(rule: RecurringRule) {
+  if (rule.transaction_template.postings?.some(p => p.total_price != null || p.price != null || p.price_currency != null)) {
+    showFailToast('周期规则编辑器暂不支持带价格的分录')
+    return
+  }
   editingId.value = rule.id
   const postings = (rule.transaction_template.postings || []).map(posting => ({
     account: posting.account || '',

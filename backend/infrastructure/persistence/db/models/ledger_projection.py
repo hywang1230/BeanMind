@@ -59,6 +59,7 @@ class LedgerPosting(Base):
     cost_text = Column(Text, nullable=True)
     cost_currency = Column(String(32), nullable=True)
     price_text = Column(Text, nullable=True)
+    total_price_text = Column(Text, nullable=True)
     price_currency = Column(String(32), nullable=True)
     flag = Column(String(1), nullable=True)
 

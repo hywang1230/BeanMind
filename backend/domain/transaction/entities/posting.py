@@ -29,7 +29,8 @@ class Posting:
     price_currency: Optional[str] = field(default=None, metadata={"description": "价格货币"})
     flag: Optional[str] = field(default=None, metadata={"description": "标记（! 或 *）"})
     meta: Dict[str, Any] = field(default_factory=dict, metadata={"description": "元数据"})
-    
+    total_price: Optional[Decimal] = field(default=None, metadata={"description": "总价（@@）"})
+
     def __post_init__(self):
         """初始化后验证"""
         self._validate()
@@ -57,8 +58,17 @@ class Posting:
         if (self.cost is None) != (self.cost_currency is None):
             raise ValueError("成本价格和成本货币必须同时指定或同时为空")
         
-        # 验证 price 和 price_currency 必须同时存在或同时不存在
-        if (self.price is None) != (self.price_currency is None):
+        if not self.amount.is_finite():
+            raise ValueError("金额必须是有限数")
+        if self.total_price is not None:
+            if self.price is not None:
+                raise ValueError("单价 price 和总价 total_price 不能同时指定")
+            self.total_price = Decimal(str(self.total_price))
+            if not self.total_price.is_finite() or self.total_price <= 0 or not self.amount:
+                raise ValueError("总价必须是正数且分录金额不能为零")
+        if self.price_currency is not None:
+            self.price_currency = self.price_currency.strip().upper()
+        if self.has_price() != (self.price_currency is not None) or self.price_currency == "":
             raise ValueError("市场价格和价格货币必须同时指定或同时为空")
         
         # 转换 cost 为 Decimal
@@ -116,7 +126,17 @@ class Posting:
         Returns:
             如果有市场价格则返回 True
         """
-        return self.price is not None
+        return self.price is not None or self.total_price is not None
+
+    def weight(self) -> tuple[Decimal, str]:
+        """按 Beancount 的成本、价格、原币顺序计算平衡权重。"""
+        if self.cost is not None:
+            return self.amount * self.cost, self.cost_currency
+        if self.total_price is not None:
+            return self.total_price.copy_sign(self.amount), self.price_currency
+        if self.price is not None:
+            return self.amount * self.price, self.price_currency
+        return self.amount, self.currency
     
     def get_total_cost(self) -> Optional[Decimal]:
         """
@@ -136,6 +156,8 @@ class Posting:
         Returns:
             总市值，如果没有市场价格则返回 None
         """
+        if self.total_price is not None:
+            return self.total_price
         if not self.has_price():
             return None
         return abs(self.amount) * self.price
@@ -159,6 +181,9 @@ class Posting:
         
         if self.price is not None:
             result["price"] = str(self.price)
+        if self.total_price is not None:
+            result["total_price"] = format(self.total_price, "f")
+        if self.has_price():
             result["price_currency"] = self.price_currency
         
         if self.flag:
@@ -187,6 +212,7 @@ class Posting:
             cost=Decimal(str(data["cost"])) if data.get("cost") else None,
             cost_currency=data.get("cost_currency"),
             price=Decimal(str(data["price"])) if data.get("price") else None,
+            total_price=data.get("total_price"),
             price_currency=data.get("price_currency"),
             flag=data.get("flag"),
             meta=data.get("meta", {}),

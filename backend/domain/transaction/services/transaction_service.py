@@ -137,21 +137,10 @@ class TransactionService:
         Raises:
             ValueError: 如果不平衡
         """
-        # 按货币分组计算总和
-        balances: Dict[str, Decimal] = {}
-        
-        for posting in postings:
-            currency = posting.currency
-            if currency not in balances:
-                balances[currency] = Decimal("0")
-            balances[currency] += posting.amount
-        
-        # 检查每种货币是否平衡（允许小误差）
-        unbalanced_currencies = []
-        for currency, total in balances.items():
-            if abs(total) > Decimal("0.01"):  # 允许 0.01 的误差
-                unbalanced_currencies.append(f"{currency}: {total}")
-        
+        unbalanced_currencies = [
+            f"{currency}: {total}"
+            for currency, total in Transaction.balance_errors(postings).items()
+        ]
         if unbalanced_currencies:
             raise ValueError(
                 f"交易不平衡，以下货币的借贷不相等: {', '.join(unbalanced_currencies)}"

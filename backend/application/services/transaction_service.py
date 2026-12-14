@@ -402,7 +402,8 @@ class TransactionApplicationService:
             "currency": posting.currency,
             "cost": str(posting.cost) if posting.cost else None,
             "cost_currency": posting.cost_currency,
-            "price": str(posting.price) if posting.price else None,
+            "price": str(posting.price) if posting.price is not None else None,
+            "total_price": format(posting.total_price, "f") if posting.total_price is not None else None,
             "price_currency": posting.price_currency,
             "flag": posting.flag,
             "meta": posting.meta if posting.meta is not None else {}
@@ -425,6 +426,7 @@ class TransactionApplicationService:
             cost=Decimal(posting_dto["cost"]) if posting_dto.get("cost") else None,
             cost_currency=posting_dto.get("cost_currency"),
             price=Decimal(posting_dto["price"]) if posting_dto.get("price") else None,
+            total_price=posting_dto.get("total_price"),
             price_currency=posting_dto.get("price_currency"),
             flag=posting_dto.get("flag"),
             meta=posting_dto.get("meta", {})

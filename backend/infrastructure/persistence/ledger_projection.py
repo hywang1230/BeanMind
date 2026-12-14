@@ -16,9 +16,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Iterable, Optional
 
+from backend.domain.transaction.entities.transaction import ClassificationPosting, is_exchange_with_fee
 from backend.infrastructure.persistence.beancount.ledger_write import load_ledger_file
 from beancount.core.data import Transaction as BeancountTransaction
 from beancount.parser import parser
+from backend.infrastructure.persistence.beancount.total_price import SourcePrices, TotalPrice
 from sqlalchemy import and_, func, or_, update
 from sqlalchemy.orm import Session, selectinload
 
@@ -66,6 +68,8 @@ def _posting_weight(posting: LedgerPosting) -> tuple[Decimal, str]:
     units = Decimal(posting.amount_text)
     if posting.cost_text is not None and posting.cost_currency:
         return units * Decimal(posting.cost_text), posting.cost_currency
+    if posting.total_price_text is not None and posting.price_currency:
+        return Decimal(posting.total_price_text).copy_sign(units), posting.price_currency
     if posting.price_text is not None and posting.price_currency:
         return units * Decimal(posting.price_text), posting.price_currency
     return units, posting.currency
@@ -121,7 +125,7 @@ def _entry_payload(entry: BeancountTransaction) -> dict:
                 "currency": posting.units.currency,
                 "cost": _decimal_text(cost.number) if cost else None,
                 "cost_currency": cost.currency if cost else None,
-                "price": _decimal_text(price.number) if price else None,
+                ("total_price" if isinstance(price, TotalPrice) else "price"): _decimal_text(price.number) if price else None,
                 "price_currency": price.currency if price else None,
                 "flag": posting.flag,
             }
@@ -144,9 +148,18 @@ def _content_hash(entry: BeancountTransaction) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _transaction_type(entry: BeancountTransaction) -> str:
-    account_types = {posting.account.split(":", 1)[0] for posting in entry.postings}
+def _transaction_type(postings: list[LedgerPosting]) -> str:
+    account_types = {posting.account.split(":", 1)[0] for posting in postings}
     if "Expenses" in account_types:
+        if len(postings) == 3 and is_exchange_with_fee([
+            ClassificationPosting(
+                p.account, Decimal(p.amount_text), p.currency,
+                Decimal(p.total_price_text) if p.total_price_text is not None else None,
+                p.price_currency, p.cost_text is not None,
+            )
+            for p in postings
+        ]):
+            return "transfer"
         return "expense"
     if "Income" in account_types:
         return "income"
@@ -285,7 +298,6 @@ class LedgerProjectionService:
             flag=entry.flag,
             payee=entry.payee or None,
             narration=entry.narration or "",
-            transaction_type=_transaction_type(entry),
             source_file=str(source_path),
             source_lineno=int(entry.meta.get("lineno", 0)),
             content_hash=content_hash,
@@ -302,11 +314,13 @@ class LedgerProjectionService:
                     currency=posting.units.currency,
                     cost_text=_decimal_text(cost.number) if cost else None,
                     cost_currency=cost.currency if cost else None,
-                    price_text=_decimal_text(price.number) if price else None,
+                    price_text=_decimal_text(price.number) if price and not isinstance(price, TotalPrice) else None,
+                    total_price_text=_decimal_text(price.number) if isinstance(price, TotalPrice) else None,
                     price_currency=price.currency if price else None,
                     flag=posting.flag,
                 )
             )
+        transaction.transaction_type = _transaction_type(transaction.postings)
         for tag in sorted(entry.tags or []):
             transaction.tags.append(LedgerTag(tag=tag))
         return transaction
@@ -374,8 +388,9 @@ class LedgerProjectionService:
             if errors:
                 raise ValueError("; ".join(str(error) for error in errors[:10]))
             used_ids: set[str] = set()
+            prices = SourcePrices()
             transactions = [
-                self._model_from_entry(entry, used_ids)
+                self._model_from_entry(prices.restore(entry), used_ids)
                 for entry in entries
                 if isinstance(entry, BeancountTransaction)
             ]
@@ -469,6 +484,7 @@ class LedgerProjectionService:
             expected = {}
             fingerprints = {}
             resolved_sources = {}
+            prices = SourcePrices()
             for target in sorted(targets):
                 if target.suffix != ".beancount" or not target.exists():
                     raise ValueError("无法安全增量刷新文件")
@@ -499,6 +515,7 @@ class LedgerProjectionService:
                         resolved_sources[source_name] = _source_path(entry)
                     if resolved_sources[source_name] != target:
                         raise ValueError("解析条目源路径不匹配")
+                    entry = prices.restore(entry)
                     digest = _content_hash(entry)
                     transaction_id = _transaction_id(entry, digest, target)
                     if transaction_id in expected:
@@ -580,6 +597,7 @@ class LedgerProjectionService:
         expected = {}
         sources = {}
         source_files = {}
+        prices = SourcePrices()
         try:
             for entry in entries:
                 if not isinstance(entry, BeancountTransaction):
@@ -594,6 +612,7 @@ class LedgerProjectionService:
                     if source not in fingerprints:
                         raise ValueError("插件引入未验证的源文件，请完整重建投影")
                     loaded_files.add(source)
+                entry = prices.restore(entry)
                 digest = _content_hash(entry)
                 transaction_id = _transaction_id(entry, digest, source)
                 if transaction_id in expected:
@@ -723,6 +742,15 @@ class LedgerProjectionService:
             return self.full_rebuild()
         records = self.db.query(LedgerIndexFile).all()
         if not records or any(record.status != PROJECTION_READY for record in records):
+            return self.full_rebuild()
+        # 旧版已保存 @@ 但误分为支出的换汇，源文件指纹可能没有变化。
+        candidates = (
+            self.db.query(LedgerTransaction)
+            .join(LedgerTransaction.postings)
+            .filter(LedgerTransaction.transaction_type == "expense", LedgerPosting.total_price_text.isnot(None))
+            .options(selectinload(LedgerTransaction.postings))
+        )
+        if any(_transaction_type(row.postings) == "transfer" for row in candidates):
             return self.full_rebuild()
         changed = []
         for record in records:
@@ -933,6 +961,7 @@ class TransactionQueryService:
                 "cost": posting.cost_text,
                 "cost_currency": posting.cost_currency,
                 "price": posting.price_text,
+                "total_price": posting.total_price_text,
                 "price_currency": posting.price_currency,
                 "flag": posting.flag,
                 "meta": {},

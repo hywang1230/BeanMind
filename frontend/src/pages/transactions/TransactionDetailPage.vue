@@ -1,5 +1,34 @@
-<template><section class="page transaction-detail-page"><van-nav-bar title="交易详情" left-arrow @click-left="router.back()"><template #right><van-icon name="edit" size="20" @click="router.push(`/transactions/${route.params.id}/edit`)" /></template></van-nav-bar><div v-if="loading" class="state-card"><van-loading /></div><van-empty v-else-if="error" image="error" :description="error"><van-button @click="load">重试</van-button></van-empty><template v-else-if="transaction"><van-cell-group inset class="transaction-detail-card"><van-cell title="日期" :value="transaction.date"/><van-cell title="交易方" :value="transaction.payee || '-'"/><van-cell title="备注" :value="transaction.description || '-'"/><van-cell v-for="posting in transaction.postings" :key="posting.account" :title="posting.account" :value="`${posting.currency} ${posting.amount}`"/></van-cell-group><div class="detail-actions"><van-button block plain type="danger" :loading="deleting" :disabled="draftStore.pendingWrite || draftStore.unconfirmed === operation" @click="remove">删除交易</van-button></div></template><TransactionWriteStatus :operation="operation" :transaction-id="String(route.params.id)" @resume="error = ''" /></section></template>
+<template>
+  <section class="page transaction-detail-page">
+    <van-nav-bar title="交易详情" left-arrow @click-left="router.back()">
+      <template #right>
+        <van-icon v-if="transaction && inspectTransfer(transaction.postings) !== 'unsupported'" name="edit" size="20" @click="router.push(`/transactions/${route.params.id}/edit`)" />
+      </template>
+    </van-nav-bar>
+    <div v-if="loading" class="state-card">
+      <van-loading />
+    </div>
+    <van-empty v-else-if="error" image="error" :description="error">
+      <van-button @click="load">重试</van-button>
+    </van-empty>
+    <template v-else-if="transaction">
+      <van-cell-group inset class="transaction-detail-card">
+        <van-cell title="日期" :value="transaction.date"/>
+        <van-cell title="交易方" :value="transaction.payee || '-'"/>
+        <van-cell title="备注" :value="transaction.description || '-'"/>
+        <TransactionPostings :postings="transaction.postings" />
+      </van-cell-group>
+      <div class="detail-actions">
+        <van-button block plain type="danger" :loading="deleting" :disabled="draftStore.pendingWrite || draftStore.unconfirmed === operation" @click="remove">删除交易</van-button>
+      </div>
+    </template>
+    <TransactionWriteStatus :operation="operation" :transaction-id="String(route.params.id)" @resume="error = ''" />
+  </section>
+</template>
+
 <script setup lang="ts">
+import TransactionPostings from '../../components/TransactionPostings.vue'
+import { inspectTransfer } from '../../utils/transfer'
 import { computed, onMounted, ref } from 'vue'
 import { showConfirmDialog } from 'vant'
 import { useRoute, useRouter } from 'vue-router'

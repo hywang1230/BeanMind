@@ -71,7 +71,10 @@ import {
 const route = useRoute()
 const router = useRouter()
 const draftStore = useTransactionDraftStore()
-const draft = computed(() => draftStore.draft)
+const draft = computed(() => {
+  const current = draftStore.draft
+  return current?.exchange || current?.readOnly ? null : current
+})
 const saving = ref(false)
 const error = ref('')
 const amounts = reactive<Record<string, string>>({})

@@ -93,7 +93,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="BeanMind API",
     description="基于 Beancount 的单机个人财务系统",
-    version="4.0.7",
+    version="4.0.8",
     debug=settings.DEBUG,
     lifespan=lifespan,
 )
@@ -171,7 +171,7 @@ for router in (
 
 @app.get("/api")
 def read_root():
-    return {"message": "Welcome to BeanMind API", "version": "4.0.7", "status": "healthy"}
+    return {"message": "Welcome to BeanMind API", "version": "4.0.8", "status": "healthy"}
 
 
 @app.get("/health")

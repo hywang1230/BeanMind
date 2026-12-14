@@ -6,10 +6,40 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Set, Optional, Dict, Any
+from typing import List, Set, Optional, Dict, Any, NamedTuple
 from enum import Enum
 
 from .posting import Posting
+
+
+class ClassificationPosting(NamedTuple):
+    account: str
+    amount: Decimal
+    currency: str
+    total_price: Optional[Decimal]
+    price_currency: Optional[str]
+    has_cost: bool
+
+
+def is_exchange_with_fee(postings: list[ClassificationPosting]) -> bool:
+    """仅识别转入以 @@ 标价、转出包含同币种手续费的三分录换汇。"""
+    if len(postings) != 3 or any(p.has_cost for p in postings):
+        return False
+    funds = [p for p in postings if p.account.startswith(("Assets:", "Liabilities:"))]
+    fees = [p for p in postings if p.account.startswith("Expenses:")]
+    if len(funds) != 2 or len(fees) != 1:
+        return False
+    outgoing, incoming = sorted(funds, key=lambda p: p.amount)
+    fee = fees[0]
+    return (
+        outgoing.amount < 0 < incoming.amount
+        and fee.amount > 0
+        and outgoing.price_currency is None and fee.price_currency is None
+        and incoming.currency != outgoing.currency
+        and incoming.price_currency == outgoing.currency == fee.currency
+        and incoming.total_price is not None and incoming.total_price > 0
+        and -outgoing.amount == incoming.total_price + fee.amount
+    )
 
 
 class TransactionType(str, Enum):
@@ -85,34 +115,20 @@ class Transaction:
         Returns:
             如果所有 Posting 的金额总和为零则返回 True
         """
-        # 按货币分组计算总和
-        balances = self._calculate_balances()
-        
-        # 所有货币的余额都必须为零
-        for currency, total in balances.items():
-            # 使用一个很小的误差范围来处理浮点数精度问题
-            if abs(total) > Decimal("0.01"):
-                return False
-        
-        return True
-    
-    def _calculate_balances(self) -> Dict[str, Decimal]:
-        """
-        计算每种货币的余额
-        
-        Returns:
-            {货币: 总金额} 字典
-        """
-        balances = {}
-        
-        for posting in self.postings:
-            currency = posting.currency
-            if currency not in balances:
-                balances[currency] = Decimal(0)
-            balances[currency] += posting.amount
-        
-        return balances
-    
+        return not self.balance_errors(self.postings)
+
+    @staticmethod
+    def balance_errors(postings: List[Posting]) -> Dict[str, Decimal]:
+        """总价不经过汇率折算，要求精确平衡。其他交易沿用原容差。"""
+        tolerance = Decimal("0.01")
+        balances: Dict[str, Decimal] = {}
+        for posting in postings:
+            weight, currency = posting.weight()
+            balances[currency] = balances.get(currency, Decimal(0)) + weight
+            if posting.total_price is not None:
+                tolerance = Decimal(0)
+        return {currency: value for currency, value in balances.items() if abs(value) > tolerance}
+
     def _get_balance_summary(self) -> str:
         """
         获取余额摘要字符串（用于错误信息）
@@ -120,7 +136,7 @@ class Transaction:
         Returns:
             余额摘要字符串
         """
-        balances = self._calculate_balances()
+        balances = self.balance_errors(self.postings)
         parts = [f"{amount} {currency}" for currency, amount in balances.items()]
         return ", ".join(parts)
     
@@ -265,8 +281,13 @@ class Transaction:
             root = account.split(":")[0]
             account_types.add(root)
         
-        # 检测支出：涉及 Expenses
         if "Expenses" in account_types:
+            if len(self.postings) == 3 and is_exchange_with_fee([
+                ClassificationPosting(p.account, p.amount, p.currency, p.total_price,
+                                      p.price_currency, p.cost is not None)
+                for p in self.postings
+            ]):
+                return TransactionType.TRANSFER
             return TransactionType.EXPENSE
         
         # 检测收入：涉及 Income

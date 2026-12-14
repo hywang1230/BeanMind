@@ -16,7 +16,8 @@ import re
 from beancount.core.data import Transaction as BeancountTransaction, Posting as BeancountPosting
 from beancount.core import amount
 from beancount.core.position import Cost
-from beancount.parser import parser, printer
+from beancount.parser import parser
+from backend.infrastructure.persistence.beancount.total_price import SourcePrices, TotalPrice, TransactionPrinter
 from sqlalchemy.orm import Session, selectinload
 
 from backend.domain.transaction.entities import Transaction, Posting, TransactionType, TransactionFlag
@@ -166,9 +167,10 @@ class TransactionRepositoryImpl(TransactionRepository):
         """从 Beancount 加载所有交易"""
         self._transactions_cache.clear()
         
+        prices = SourcePrices()
         for entry in self.beancount_service.entries:
             if isinstance(entry, BeancountTransaction):
-                transaction = self._beancount_to_domain(entry)
+                transaction = self._beancount_to_domain(prices.restore(entry))
                 self._transactions_cache[transaction.id] = transaction
         self._cache_loaded = True
 
@@ -195,7 +197,8 @@ class TransactionRepositoryImpl(TransactionRepository):
                 currency=p.units.currency,
                 cost=p.cost.number if p.cost else None,
                 cost_currency=p.cost.currency if p.cost else None,
-                price=p.price.number if p.price else None,
+                price=p.price.number if p.price and not isinstance(p.price, TotalPrice) else None,
+                total_price=p.price.number if isinstance(p.price, TotalPrice) else None,
                 price_currency=p.price.currency if p.price else None,
                 flag=p.flag,
                 meta=p.meta or {}
@@ -247,7 +250,10 @@ class TransactionRepositoryImpl(TransactionRepository):
                 account=p.account,
                 units=amount.Amount(p.amount, p.currency),
                 cost=Cost(p.cost, p.cost_currency, None, None) if p.cost is not None else None,
-                price=amount.Amount(p.price, p.price_currency) if p.price is not None else None,
+                price=(
+                    TotalPrice(p.total_price, p.price_currency) if p.total_price is not None
+                    else amount.Amount(p.price, p.price_currency) if p.price is not None else None
+                ),
                 flag=p.flag,
                 meta=p.meta or {}
             )
@@ -370,6 +376,8 @@ class TransactionRepositoryImpl(TransactionRepository):
             )
             if row:
                 content = self._read_source(row.source_file, parse_entries=False)[0]
+                prices = SourcePrices()
+                prices.index(row.source_file, content)
                 source_entry = None
                 # 常规记录只解析目标块。存在 parser 上下文指令或摘要不符时，
                 # 仍解析完整源快照，保留 pushtag/pushmeta 等历史语义。
@@ -389,7 +397,7 @@ class TransactionRepositoryImpl(TransactionRepository):
                         )
                         if not errors and len(parsed) == 1 and isinstance(parsed[0], BeancountTransaction):
                             try:
-                                if _content_hash(parsed[0]) == row.content_hash:
+                                if _content_hash(prices.restore(parsed[0])) == row.content_hash:
                                     source_entry = parsed[0]
                             except (AttributeError, TypeError):
                                 pass  # booking/interpolation requires the complete source below.
@@ -409,7 +417,7 @@ class TransactionRepositoryImpl(TransactionRepository):
                     )
                 # 行号必须仍指向同一内容，不能将另一笔源元数据写回。
                 try:
-                    source_hash = _content_hash(source_entry)
+                    source_hash = _content_hash(prices.restore(source_entry))
                 except (AttributeError, TypeError):
                     # 成本/推导分录使用完整 loader 已验证的业务内容。
                     source_hash = None
@@ -421,7 +429,7 @@ class TransactionRepositoryImpl(TransactionRepository):
                         and str(Path(entry.meta.get("filename", "")).resolve()) == row.source_file
                         and entry.meta.get("lineno") == row.source_lineno
                     )
-                    if not any(_content_hash(entry) == row.content_hash for entry in matching):
+                    if not any(_content_hash(prices.restore(entry)) == row.content_hash for entry in matching):
                         raise ValueError("交易源文件与投影不一致，请刷新后重试")
                 transaction = Transaction(
                     id=row.id,
@@ -441,6 +449,7 @@ class TransactionRepositoryImpl(TransactionRepository):
                             cost=Decimal(posting.cost_text) if posting.cost_text else None,
                             cost_currency=posting.cost_currency,
                             price=Decimal(posting.price_text) if posting.price_text else None,
+                            total_price=posting.total_price_text,
                             price_currency=posting.price_currency,
                             flag=posting.flag,
                             meta=(
@@ -682,7 +691,7 @@ class TransactionRepositoryImpl(TransactionRepository):
             transaction.id = uuid.uuid4().hex
         changes = {}
         target = self._year_changes(transaction, changes)
-        changes[target] += "\n" + printer.format_entry(self._domain_to_beancount(transaction)) + "\n"
+        changes[target] += "\n" + TransactionPrinter()(self._domain_to_beancount(transaction)) + "\n"
         self._commit_changes(changes)
         self._transactions_cache[transaction.id] = transaction
         return transaction
@@ -698,7 +707,7 @@ class TransactionRepositoryImpl(TransactionRepository):
         source = Path(meta["filename"]).resolve()
         content = self._read_source(source, parse_entries=False)[0]
         target = self.beancount_service.get_year_file_path(transaction.date.year).resolve()
-        formatted = printer.format_entry(self._domain_to_beancount(transaction)).rstrip("\n") + "\n"
+        formatted = TransactionPrinter()(self._domain_to_beancount(transaction)).rstrip("\n") + "\n"
         if source == target:
             changes = {source: self._replace_block(content, meta["lineno"], formatted)}
         else:

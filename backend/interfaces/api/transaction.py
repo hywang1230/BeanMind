@@ -79,6 +79,8 @@ def _require_posting_currencies(db: Session, postings: list[dict]) -> None:
         currency = posting.get("currency")
         if currency:
             catalog.require_enabled(str(currency))
+        if posting.get("price_currency"):
+            catalog.require_enabled(posting["price_currency"])
 
 
 
