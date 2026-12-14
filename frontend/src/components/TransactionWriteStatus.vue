@@ -11,7 +11,7 @@
         <p v-else-if="!rows.length">当前未查到记录，仍不能确认原请求不会稍后完成。</p>
         <van-cell-group v-for="row in rows" :key="row.id">
           <van-cell :title="row.date" :value="row.payee || row.description || '-'" :label="row.description" />
-          <van-cell v-for="(posting, index) in row.postings" :key="index" :title="posting.account" :value="`${posting.currency} ${posting.amount}`" />
+          <TransactionPostings :postings="row.postings" />
         </van-cell-group>
         <van-button block @click="show = false">返回（保留草稿）</van-button>
       </div>
@@ -19,6 +19,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import TransactionPostings from './TransactionPostings.vue'
 import { ref } from 'vue'
 import { showConfirmDialog } from 'vant'
 import type { ApiError } from '../api/client'

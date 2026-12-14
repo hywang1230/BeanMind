@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import type { CreateTransactionRequest, Posting } from '../api/transactions'
 import { addAmounts, isValidAmount, isZero, negateAmount, quantizeAmount, subAmounts } from '../utils/decimal'
 
+import { exchangePostings, inspectTransfer, type Exchange } from '../utils/transfer'
+
 export type TransactionType = 'expense' | 'income' | 'transfer'
 export type DraftMode = 'create' | `edit:${string}`
 export type DistributeSide = 'from' | 'to'
@@ -18,6 +20,8 @@ export type TransactionDraft = {
   payee: string
   description: string
   currency: string
+  exchange?: Exchange
+  readOnly?: boolean
   /** User-entered signed total. A leading minus is a refund or reversal, not an absolute value. */
   amount: string
   fromAccounts: string[]
@@ -58,6 +62,19 @@ export function draftFromTransaction(transaction: {
   transaction_type?: string
 }): TransactionDraft {
   const postings = transaction.postings || []
+  const transfer = inspectTransfer(postings)
+  if (transfer) {
+    const base = emptyDraft({ mode: `edit:${transaction.id}`, date: transaction.date,
+      payee: transaction.payee || '', description: transaction.description || '', type: 'transfer' })
+    if (transfer === 'unsupported') return { ...base, readOnly: true }
+    const { source, target, principal, exchange } = transfer
+    return {
+      ...base, currency: source.currency, amount: principal, exchange,
+      fromAccounts: [source.account], toAccounts: [target.account],
+      fromLines: [{ account: source.account, amount: principal }],
+      toLines: [{ account: target.account, amount: target.amount }],
+    }
+  }
   const currency = postings[0]?.currency || 'CNY'
   const type: TransactionType =
     transaction.transaction_type === 'income'
@@ -122,6 +139,13 @@ export function draftFromTransaction(transaction: {
 }
 
 export function buildPostingsFromDraft(draft: TransactionDraft): Posting[] {
+  if (draft.readOnly) throw new Error('复杂分录仅支持查看')
+  if (draft.exchange) {
+    if (draft.type !== 'transfer' || draft.fromAccounts.length !== 1 || draft.toAccounts.length !== 1) {
+      throw new Error('跨币种转账仅支持单个转出和转入账户')
+    }
+    return exchangePostings(draft.fromAccounts[0]!, draft.toAccounts[0]!, draft.currency, draft.amount, draft.exchange)
+  }
   const currency = draft.currency || 'CNY'
   const ensureLines = (accounts: string[], lines: DraftLine[], total: string): DraftLine[] => {
     if (accounts.length === 1) {

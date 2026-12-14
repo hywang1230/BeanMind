@@ -15,6 +15,12 @@ export type Posting = {
     account: string
     amount: string
     currency: string
+    price?: string | null
+    cost?: string | null
+    cost_currency?: string | null
+    flag?: string | null
+    total_price?: string | null
+    price_currency?: string | null
 }
 
 export type DisplayAmount = {

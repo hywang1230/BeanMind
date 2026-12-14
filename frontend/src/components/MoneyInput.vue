@@ -84,6 +84,7 @@ const props = withDefaults(defineProps<{
   currency?: string
   error?: string
   allowNegative?: boolean
+  exact?: boolean
   variant?: 'hero' | 'field'
 }>(), {
   label: '金额',
@@ -103,7 +104,7 @@ const displayValue = computed(() => {
   if (keypadOpen.value) return expression.value || '0.00'
   if (!props.modelValue) return '0.00'
   try {
-    return formatAmountDisplay(props.modelValue)
+    return formatAmountDisplay(props.modelValue, props.exact ? Math.max(2, props.modelValue.split('.')[1]?.length || 0) : 2)
   } catch {
     return props.modelValue
   }
@@ -126,7 +127,11 @@ function openKeypad() {
 }
 
 function commitExpression() {
+  const fractionDigits = props.exact
+    ? Math.max(2, ...expression.value.split(/[+-]/).map(part => part.split('.')[1]?.length || 0))
+    : 2
   const result = evaluateAmountExpression(expression.value, {
+    fractionDigits,
     allowNegative: props.allowNegative,
   })
   emit('update:modelValue', result)

@@ -23,20 +23,23 @@ class PostingRequest(BaseModel):
     currency: str = Field(..., min_length=3, max_length=3, description="货币代码（3位）")
     cost: Optional[str] = Field(None, description="成本")
     cost_currency: Optional[str] = Field(None, description="成本货币")
-    price: Optional[str] = Field(None, description="价格")
+    price: Optional[str] = Field(None, description="单价（@）")
+    total_price: Optional[str] = Field(None, description="总价（@@），与 price 互斥，配合 price_currency 使用", pattern=r"^[0-9]+(?:\.[0-9]+)?$")
     price_currency: Optional[str] = Field(None, description="价格货币")
     flag: Optional[str] = Field(None, description="标记")
     meta: Optional[Dict] = Field(None, description="元数据")
     
-    @field_validator('amount', 'cost', 'price')
+    @field_validator('amount', 'cost', 'price', 'total_price')
     @classmethod
     def validate_decimal(cls, v):
         """验证是否为有效的 Decimal 字符串"""
         if v is not None:
             try:
-                Decimal(v)
-            except:
-                raise ValueError(f"无效的金额格式: {v}")
+                if Decimal(v).is_finite():
+                    return v
+            except ArithmeticError:
+                pass
+            raise ValueError(f"无效的金额格式: {v}")
         return v
     
     class Config:

@@ -1,4 +1,5 @@
 import apiClient from './client'
+import type { Posting } from './transactions'
 
 export type RecurringRule = {
     id: number | string
@@ -23,11 +24,7 @@ export type FrequencyConfig = {
 export type TransactionTemplate = {
     description: string
     payee?: string
-    postings: {
-        account: string
-        amount: string
-        currency: string
-    }[]
+    postings: Posting[]
     tags?: string[]
 }
 
