@@ -1,5 +1,5 @@
-"""配置模块导出"""
-from .settings import settings, Settings
-from .dependencies import get_db, get_db_session, get_settings, get_beancount_service
+"""BeanMind 5.0 配置导出。"""
 
-__all__ = ["settings", "Settings", "get_db", "get_db_session", "get_settings", "get_beancount_service"]
+from .settings import Settings, load_settings
+
+__all__ = ["Settings", "load_settings"]

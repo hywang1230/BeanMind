@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------
 # Stage 1: 构建前端
 # -----------------------------------------------------------------------------
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 
 WORKDIR /app/frontend
 
@@ -17,16 +17,13 @@ RUN npm ci
 # 复制前端源码
 COPY frontend/ ./
 
-# 设置 API 基础 URL 为空（使用相对路径，因为前后端在同一容器）
-ENV VITE_API_BASE_URL=""
-
-# 构建前端
+# 构建前端（默认同源相对路径 /api/v1/*）
 RUN npm run build
 
 # -----------------------------------------------------------------------------
 # Stage 2: 生产环境镜像
 # -----------------------------------------------------------------------------
-FROM python:3.11-slim AS production
+FROM python:3.12-slim AS production
 
 # 设置环境变量
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -40,7 +37,6 @@ WORKDIR /home/app/project
 # 安装系统依赖
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    git \
     && rm -rf /var/lib/apt/lists/* \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
@@ -54,8 +50,9 @@ COPY uv.lock ./
 # 使用 uv 安装 Python 依赖
 RUN uv sync --frozen --no-dev --no-install-project
 
-# 复制后端代码
+# 复制后端代码与离线迁移脚本
 COPY backend/ ./backend/
+COPY scripts/migrate_v5.py ./scripts/migrate_v5.py
 
 # 从前端构建阶段复制构建产物
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
@@ -64,7 +61,7 @@ COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 COPY docker-entrypoint.sh /home/app/project/docker-entrypoint.sh
 
 # 创建数据目录
-RUN mkdir -p /home/app/project/data/ledger /home/app/project/data/backups /home/app/project/logs
+RUN mkdir -p /home/app/project/data/ledger /home/app/project/logs
 
 # 使用 root 用户运行（解决开发环境权限问题）
 RUN chmod +x /home/app/project/docker-entrypoint.sh

@@ -23,17 +23,11 @@ services:
       - LEDGER_FILE=/home/app/project/data/ledger/main.beancount
       - DATABASE_FILE=/home/app/project/data/beanmind.db
       - LOG_DIR=/home/app/project/logs
-      # 周期记账调度
+      # 周期记账与月度汇率调度
       - SCHEDULER_ENABLED=${SCHEDULER_ENABLED:-true}
       - SCHEDULER_HOUR=${SCHEDULER_HOUR:-12}
       - SCHEDULER_MINUTE=${SCHEDULER_MINUTE:-0}
       - SCHEDULER_TIMEZONE=${SCHEDULER_TIMEZONE:-Asia/Shanghai}
-      # 可选 LLM（月度复盘，默认关闭）
-      - LLM_ENABLED=${LLM_ENABLED:-false}
-      - LLM_BASE_URL=${LLM_BASE_URL:-}
-      - LLM_API_KEY=${LLM_API_KEY:-}
-      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
-      - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-300}
       # 服务
       - DEBUG=${DEBUG:-false}
       - CORS_ORIGINS=${CORS_ORIGINS:-*}

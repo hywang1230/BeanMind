@@ -52,28 +52,6 @@ export function normalizeAmount(value: string): string {
   return sign + body
 }
 
-/** Input-friendly normalization: strip illegal chars, keep trailing dot. */
-export function normalizeAmountInput(value: string): string {
-  const raw = strip(value)
-  if (!raw) return ''
-  let sign = ''
-  let body = raw
-  if (body.startsWith('-')) {
-    sign = '-'
-    body = body.slice(1)
-  }
-  body = body.replace(/[^\d.]/g, '')
-  const firstDot = body.indexOf('.')
-  if (firstDot !== -1) {
-    body = body.slice(0, firstDot + 1) + body.slice(firstDot + 1).replace(/\./g, '')
-  }
-  if (body.startsWith('.')) body = `0${body}`
-  if (/^0\d/.test(body) && !body.startsWith('0.')) {
-    body = body.replace(/^0+/, '') || '0'
-  }
-  return sign + body
-}
-
 export function parseDecimal(value: string): DecimalParts {
   const normalized = normalizeAmount(value)
   if (!normalized || normalized === '-' || normalized === '.' || normalized === '-.') {
@@ -157,11 +135,6 @@ export function isPositive(value: string): boolean {
   } catch {
     return false
   }
-}
-
-export function absAmount(value: string): string {
-  const p = parseDecimal(value)
-  return fromSigned(BigInt(p.digits), p.scale)
 }
 
 export function negateAmount(value: string): string {

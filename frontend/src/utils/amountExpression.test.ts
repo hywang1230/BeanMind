@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   appendAmountKey,
   evaluateAmountExpression,
-  expressionFromModel,
   stripTrailingOperators,
 } from './amountExpression'
 
@@ -68,12 +67,5 @@ describe('amountExpression', () => {
     expect(evaluateAmountExpression('')).toBe('')
     expect(evaluateAmountExpression('+')).toBe('')
     expect(evaluateAmountExpression('-')).toBe('')
-  })
-
-  it('seeds expression from model and blanks zero placeholders', () => {
-    expect(expressionFromModel('30.00')).toBe('30.00')
-    expect(expressionFromModel('0')).toBe('')
-    expect(expressionFromModel('0.00')).toBe('')
-    expect(expressionFromModel('')).toBe('')
   })
 })

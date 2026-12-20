@@ -33,7 +33,15 @@ openspec/
 
 # Data
 data/*.db
+data/*.db-*
+data/migration-id-map.json
+data/backups/
 data/ledger/*.beancount
+data/ledger/*.bean
+data/ledger/meta/
+data/ledger/prices/
+data/ledger/assertions/
+data/ledger/transactions/
 !data/ledger/.gitkeep
 
 # Environment

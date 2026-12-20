@@ -165,44 +165,19 @@ log_info "步骤 4/6: 初始化数据文件..."
 if [ ! -f ".env" ]; then
     log_warning ".env 文件不存在，正在从 .env.example 复制..."
     cp .env.example .env
-    log_success ".env 文件已创建"
-    log_warning "请按需编辑 .env；LLM 默认关闭。"
+    log_success ".env 文件已创建（请按需编辑配置）"
 else
     log_success ".env 文件已存在"
 fi
 
-# 创建数据目录
+# 创建数据目录（若尚无账本，首次访问页面将进入 BeanMind 5.0 建账向导）
 mkdir -p data/ledger
 mkdir -p logs
 
-# 检查主账本文件
-if [ ! -f "data/ledger/main.beancount" ]; then
-    log_info "正在创建初始账本文件..."
-    cat > data/ledger/main.beancount << 'EOF'
-;; BeanMind 主账本文件
-;; 创建日期: $(date +%Y-%m-%d)
-
-option "title" "BeanMind 个人账本"
-option "operating_currency" "CNY"
-
-;; 账户定义
-2024-01-01 open Assets:Cash CNY
-2024-01-01 open Assets:Bank:Checking CNY
-2024-01-01 open Income:Salary CNY
-2024-01-01 open Expenses:Food CNY
-2024-01-01 open Expenses:Transportation CNY
-2024-01-01 open Expenses:Shopping CNY
-2024-01-01 open Equity:Opening-Balances CNY
-
-;; 初始余额（示例）
-2024-01-01 * "初始余额"
-  Assets:Cash         1000.00 CNY
-  Assets:Bank:Checking 10000.00 CNY
-  Equity:Opening-Balances
-EOF
-    log_success "初始账本文件已创建"
-else
+if [ -f "data/ledger/main.beancount" ]; then
     log_success "账本文件已存在"
+else
+    log_info "未检测到账本文件，启动后打开页面将自动进入 3 步建账向导"
 fi
 
 log_success "数据文件初始化完成"
@@ -244,9 +219,9 @@ log_info "步骤 6/6: 启动前端服务..."
 
 cd frontend
 
-# 使用 Vite 启动前端
+# 使用 Vite 启动前端（通过 Vite 代理 /api 与 /health 到本机 8000 端口，支持局域网手机同源访问）
 log_info "前端服务正在启动，监听端口: 5173"
-VITE_API_BASE_URL="${VITE_API_BASE_URL:-http://${LAN_IP}:8000}" \
+VITE_API_PROXY_TARGET="${VITE_API_PROXY_TARGET:-http://127.0.0.1:8000}" \
     npm run dev -- --host 0.0.0.0 > ../logs/frontend.log 2>&1 &
 FRONTEND_PID=$!
 
