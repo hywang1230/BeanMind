@@ -80,6 +80,34 @@ def fingerprints(root: Path):
     return {name: fingerprint(root, name, resolved_root=resolved) for name in (MAIN, *paths)}
 
 
+def fast_fingerprints(
+    root: Path,
+    saved: dict[str, tuple[int, int, str]],
+    *,
+    force_hash: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, tuple[int, int, str]]:
+    """Compute ledger fingerprints reusing cached sha256 when (mtime_ns, size) matches."""
+    _, paths = read_manifest(root)
+    resolved = root.resolve()
+    result: dict[str, tuple[int, int, str]] = {}
+    for name in (MAIN, *paths):
+        path = root / name
+        if path.is_symlink() or path.resolve() != resolved / name or not path.is_file():
+            raise InvalidLedger("Missing or redirected file")
+        stat = path.stat()
+        prev = saved.get(name)
+        if (
+            prev is not None
+            and name not in force_hash
+            and prev[0] == stat.st_mtime_ns
+            and prev[1] == stat.st_size
+        ):
+            result[name] = prev
+        else:
+            result[name] = (stat.st_mtime_ns, stat.st_size, sha256(path.read_bytes()).hexdigest())
+    return result
+
+
 def stat_matches(root: Path, expected: dict[str, tuple[int, int, str]]) -> bool:
     """Fast O(N) stat-only precheck before deciding whether full sha256 rescan is needed."""
     if root.is_symlink() or not root.is_dir():

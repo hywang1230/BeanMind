@@ -92,19 +92,25 @@ def load(root: Path) -> Snapshot:
 
 def load_overlay(
     root: Path,
-    overlay_root: Path,
+    overlay_root: Path | None,
     overlay_files: set[str],
     *,
     currency: str | None = None,
     paths: tuple[str, ...] | None = None,
+    overlay_map: dict[str, Path] | None = None,
 ) -> Snapshot:
     """Validate a candidate ledger by overlaying only changed files onto the live root."""
     root = root.absolute()
-    overlay_root = overlay_root.absolute()
-    if root.is_symlink() or overlay_root.is_symlink():
+    if root.is_symlink():
         raise InvalidLedger("Invalid root")
+    if overlay_root is not None:
+        overlay_root = overlay_root.absolute()
+        if overlay_root.is_symlink():
+            raise InvalidLedger("Invalid root")
     if currency is None or paths is None:
-        manifest_root = overlay_root if MAIN in overlay_files else root
+        if overlay_map and MAIN in overlay_map:
+            raise InvalidLedger("Manifest override requires overlay_root")
+        manifest_root = overlay_root if (overlay_root is not None and MAIN in overlay_files) else root
         currency, paths = read_manifest(manifest_root)
     else:
         try:
@@ -114,10 +120,15 @@ def load_overlay(
         paths = tuple(sorted(set(paths)))
 
     resolved_root = root.resolve()
-    resolved_overlay = overlay_root.resolve()
+    resolved_overlay = overlay_root.resolve() if overlay_root is not None else None
 
     def _resolve(name: str) -> Path:
-        if name in overlay_files:
+        if overlay_map is not None and name in overlay_map:
+            path = overlay_map[name]
+            if path.is_symlink() or not path.is_file():
+                raise InvalidLedger("Missing or redirected shard")
+            return path
+        if resolved_overlay is not None and overlay_root is not None and name in overlay_files:
             path = overlay_root / name
             if path.is_symlink() or path.resolve() != resolved_overlay / name:
                 raise InvalidLedger("Missing or redirected shard")
@@ -130,19 +141,17 @@ def load_overlay(
     return _load_entries(currency, paths, _resolve)
 
 
-def _remap_entry_resolved(entry, src_resolved: Path, dst_resolved: Path):
+def _remap_entry_with_fn(entry, remap_filename):
     def _remap_meta(meta: dict | None):
         if not meta:
             return meta
         filename = meta.get("filename")
         if not filename:
             return meta
-        path = Path(filename)
-        try:
-            rel = path.relative_to(src_resolved)
-        except ValueError:
+        mapped = remap_filename(filename)
+        if mapped == filename:
             return meta
-        return {**meta, "filename": str(dst_resolved / rel)}
+        return {**meta, "filename": mapped}
 
     changed = False
     new_meta = _remap_meta(entry.meta)
@@ -163,6 +172,17 @@ def _remap_entry_resolved(entry, src_resolved: Path, dst_resolved: Path):
     return entry._replace(meta=new_meta) if changed else entry
 
 
+def _remap_entry_resolved(entry, src_resolved: Path, dst_resolved: Path):
+    def _remap(filename: str) -> str:
+        try:
+            rel = Path(filename).relative_to(src_resolved)
+        except ValueError:
+            return filename
+        return str(dst_resolved / rel)
+
+    return _remap_entry_with_fn(entry, _remap)
+
+
 def remap_entry_root(entry, source_root: Path, target_root: Path):
     """Rewrite entry (and posting) filenames from staging overlay_root to the published root."""
     return _remap_entry_resolved(entry, source_root.resolve(), target_root.resolve())
@@ -175,4 +195,17 @@ def remap_snapshot(snapshot: Snapshot, source_root: Path, target_root: Path) -> 
         snapshot.currency,
         snapshot.paths,
         [_remap_entry_resolved(entry, src_resolved, dst_resolved) for entry in snapshot.entries],
+    )
+
+
+def remap_entry_paths(entry, path_map: dict[str, str]):
+    """Rewrite exact temporary filenames to their published target paths."""
+    return _remap_entry_with_fn(entry, lambda fn: path_map.get(fn, fn))
+
+
+def remap_snapshot_paths(snapshot: Snapshot, path_map: dict[str, str]) -> Snapshot:
+    return Snapshot(
+        snapshot.currency,
+        snapshot.paths,
+        [remap_entry_paths(entry, path_map) for entry in snapshot.entries],
     )

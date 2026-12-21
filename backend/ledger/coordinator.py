@@ -13,15 +13,25 @@ from uuid import UUID
 
 from beancount.core import data, flags
 
-from backend.persistence.projection import Projection, fingerprint, fingerprints, stat_matches
+from backend.persistence.projection import (
+    Projection,
+    fast_fingerprints,
+    fingerprint,
+    fingerprints,
+    stat_matches,
+)
 from .format import ACCOUNTS, COMMODITIES, MAIN, is_valid_account, main_text, month_path, uuid7
 from .loader_adapter import (
     InvalidLedger,
     load_overlay,
     read_manifest,
+    remap_entry_paths,
     remap_entry_root,
     remap_snapshot,
+    remap_snapshot_paths,
 )
+
+_SINGLE_FILE_META_KEY = "pending_single_file"
 
 
 class WriteConflict(RuntimeError):
@@ -110,10 +120,74 @@ class LedgerTransactionCoordinator:
         with self.engine.begin() as db:
             if state == "FILES_COMMITTED":
                 db.exec_driver_sql("UPDATE proj_meta SET value='DIRTY' WHERE key='state'")
+            if state in ("COMPLETED", "FAILED"):
+                db.exec_driver_sql(
+                    "DELETE FROM proj_meta WHERE key=?", (_SINGLE_FILE_META_KEY,)
+                )
             db.exec_driver_sql(
                 "UPDATE app_write_operations SET state=?,updated_at=?,error_code=? WHERE operation_id=?",
                 (state, _now(), "PREPARE_ABORTED" if state == "FAILED" else None, key),
             )
+
+    def _saved_fingerprints(self, force_hash: set[str] | frozenset[str] = frozenset()) -> dict:
+        with self.engine.connect() as db:
+            state = db.exec_driver_sql(
+                "SELECT value FROM proj_meta WHERE key='state'"
+            ).scalar()
+            if state != "READY":
+                return fingerprints(self.root)
+            saved = {
+                r[0]: tuple(r[1:])
+                for r in db.exec_driver_sql(
+                    "SELECT rel_path,mtime_ns,size_bytes,sha256 FROM proj_files"
+                )
+            }
+        if not saved:
+            return fingerprints(self.root)
+        return fast_fingerprints(self.root, saved, force_hash=force_hash)
+
+    def _load_single_file_meta(self) -> dict | None:
+        with self.engine.connect() as db:
+            raw = db.exec_driver_sql(
+                "SELECT value FROM proj_meta WHERE key=?", (_SINGLE_FILE_META_KEY,)
+            ).scalar()
+        return json.loads(raw) if raw else None
+
+    def _cleanup_single_file_tmp(self, meta: dict | None):
+        if not meta or not meta.get("tmp"):
+            return
+        tmp_path = self.root / meta["tmp"]
+        try:
+            if (
+                tmp_path.exists()
+                and not tmp_path.is_symlink()
+                and tmp_path.resolve() == self.root.resolve() / meta["tmp"]
+            ):
+                tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _recover_single_file(self, key: str, state: str, meta: dict):
+        if meta.get("id") != key:
+            raise WriteConflict("Unexpected single-file recovery metadata")
+        name = meta["path"]
+        dest = self.root / name
+        if dest.is_symlink() or dest.resolve() != self.root.resolve() / name:
+            raise WriteConflict("Redirected file")
+        self._cleanup_single_file_tmp(meta)
+        current = _hash(dest)
+        if state == "FILES_COMMITTED" and current == meta["old"]:
+            self._state(key, "FAILED")
+            if self.projection.check()["drift"] == 0:
+                with self.engine.begin() as db:
+                    db.exec_driver_sql("UPDATE proj_meta SET value='READY' WHERE key='state'")
+            return
+        if current != meta["new"]:
+            raise WriteConflict("Published snapshot differs from single-file metadata")
+        if state != "PROJECTION_READY" or self.projection.check()["state"] != "READY":
+            self.projection.rebuild()
+            self._state(key, "PROJECTION_READY")
+        self._state(key, "COMPLETED")
 
     def _publish(self, manifest):
         dirs_to_sync = []
@@ -219,8 +293,12 @@ class LedgerTransactionCoordinator:
         if len(pending) != 1:
             raise WriteConflict("Ambiguous pending operations")
         key, state = pending[0]
+        single_meta = self._load_single_file_meta()
         if state == "PREPARED":
+            self._cleanup_single_file_tmp(single_meta)
             self._state(key, "FAILED")
+        elif single_meta is not None and not self.stage.exists():
+            self._recover_single_file(key, state, single_meta)
         else:
             self._roll_forward_manifest(key, state)
         self._clear()
@@ -301,7 +379,7 @@ class LedgerTransactionCoordinator:
             previous = self._existing(key, op_type)
             if previous:
                 return previous
-            before = fingerprints(self.root)
+            before = self._saved_fingerprints(force_hash={MAIN, *changes})
             if before != expected:
                 raise WriteConflict("Stale snapshot")
             currency, paths = read_manifest(self.root)
@@ -400,7 +478,7 @@ class LedgerTransactionCoordinator:
                         raise InvalidLedger("Invalid transaction metadata")
                     clean_meta[mk] = mv
 
-            before = fingerprints(self.root)
+            before = self._saved_fingerprints(force_hash={MAIN, month_path(day)})
             drift = self.projection.check(current=before)
             fast = drift["state"] == "READY"
             if not fast:
@@ -535,7 +613,168 @@ class LedgerTransactionCoordinator:
                     raise
                 return self._commit(key, op_type, identifier, changes, before, "full")
 
+    def _validate_snapshot_ids(
+        self,
+        snapshot,
+        *,
+        mode: str,
+        result_id,
+        tx_shards: list[str],
+        overlay_files_resolved: set[str],
+    ):
+        ids = set()
+        added = None
+        shard_ids = set()
+        for entry in snapshot.entries:
+            if not isinstance(entry, data.Transaction) or entry.flag == flags.FLAG_PADDING:
+                continue
+            identifier = entry.meta.get("bm_id") or entry.meta.get("id")
+            if not isinstance(identifier, str) or not identifier or identifier in ids:
+                raise InvalidLedger("Duplicate or missing transaction ID")
+            ids.add(identifier)
+            if identifier == result_id:
+                added = entry
+            if mode == "shard":
+                if any(p.cost for p in entry.postings):
+                    raise InvalidLedger("Cost lot requires full validation")
+                filename = entry.meta.get("filename")
+                if filename and filename in overlay_files_resolved:
+                    shard_ids.add(identifier)
+
+        if mode == "append":
+            if added is None or any(p.cost for p in added.postings):
+                raise InvalidLedger("Not a fast-path transaction")
+            with self.engine.connect() as db:
+                if db.exec_driver_sql(
+                    "SELECT 1 FROM proj_transactions WHERE id=?", (result_id,)
+                ).first():
+                    raise InvalidLedger("Duplicate transaction ID")
+        elif mode == "shard" and shard_ids:
+            shard_list = sorted(shard_ids)
+            shard_ph = ",".join("?" for _ in tx_shards)
+            with self.engine.connect() as db:
+                for idx in range(0, len(shard_list), 400):
+                    chunk = shard_list[idx : idx + 400]
+                    id_ph = ",".join("?" for _ in chunk)
+                    if db.exec_driver_sql(
+                        f"SELECT 1 FROM proj_transactions WHERE id IN ({id_ph}) AND source_file NOT IN ({shard_ph}) LIMIT 1",
+                        (*chunk, *tx_shards),
+                    ).first():
+                        raise InvalidLedger("Duplicate transaction ID")
+        return added
+
+    def _commit_single_file(self, key, op_type, result_id, name, content_str, before, mode):
+        """Fast 2-fsync atomic replacement for modifying one existing non-manifest shard."""
+        resolved_root = self.root.resolve()
+        dest = self.root / name
+        if dest.is_symlink() or dest.resolve() != resolved_root / name or not dest.is_file():
+            raise WriteConflict("Redirected file")
+        content = content_str.encode()
+        old_sha = before[name][2]
+        new_sha = sha256(content).hexdigest()
+        tmp_path = dest.with_name(f".{dest.name}.{key}.tmp")
+        tmp_rel = str(tmp_path.relative_to(self.root))
+        single_meta = {
+            "id": key,
+            "path": name,
+            "old": old_sha,
+            "new": new_sha,
+            "tmp": tmp_rel,
+        }
+        try:
+            with tmp_path.open("xb") as stream:
+                stream.write(content)
+                stream.flush()
+            tmp_resolved_str = str(tmp_path.resolve())
+            local_mode = mode in ("append", "shard")
+            if local_mode:
+                base, _ = read_manifest(self.root)
+                scope = tuple(sorted({ACCOUNTS, COMMODITIES, name}))
+                snapshot = load_overlay(
+                    self.root,
+                    None,
+                    set(),
+                    currency=base,
+                    paths=scope,
+                    overlay_map={name: tmp_path},
+                )
+            else:
+                snapshot = load_overlay(
+                    self.root,
+                    None,
+                    set(),
+                    overlay_map={name: tmp_path},
+                )
+            if not local_mode and set(snapshot.paths) != set(before):
+                raise InvalidLedger("Manifest mismatch")
+            added = self._validate_snapshot_ids(
+                snapshot,
+                mode=mode,
+                result_id=result_id,
+                tx_shards=[name],
+                overlay_files_resolved={tmp_resolved_str},
+            )
+            if not stat_matches(self.root, before) and fingerprints(self.root) != before:
+                raise WriteConflict("Ledger changed during validation")
+            if _hash(dest) != old_sha:
+                raise WriteConflict("Conflicting external change")
+            # fsync #1: ensure new file contents are durable before atomic rename
+            with tmp_path.open("r+b") as stream:
+                os.fsync(stream.fileno())
+            now = _now()
+            with self.engine.begin() as db:
+                db.exec_driver_sql(
+                    "INSERT OR REPLACE INTO proj_meta VALUES (?,?)",
+                    (_SINGLE_FILE_META_KEY, json.dumps(single_meta)),
+                )
+                db.exec_driver_sql(
+                    "INSERT INTO app_write_operations(operation_id,op_type,state,result_id,created_at,updated_at) VALUES (?,?,'PREPARED',?,?,?)",
+                    (key, op_type, result_id, now, now),
+                )
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        try:
+            self._state(key, "FILES_COMMITTED")
+            os.replace(tmp_path, dest)
+            # fsync #2: ensure atomic rename entry is durable in parent directory
+            _sync(dest.parent)
+            self._state(key, "PROJECTION_PENDING")
+            updated_fp = {
+                **before,
+                name: fingerprint(self.root, name, resolved_root=resolved_root),
+            }
+            path_map = {tmp_resolved_str: str(resolved_root / name)}
+            if mode == "append":
+                added = remap_entry_paths(added, path_map)
+                self.projection.append(self.root, added, [name], updated_fp)
+            elif mode == "shard":
+                remapped = remap_snapshot_paths(snapshot, path_map)
+                self.projection.apply_shard_changes(
+                    remapped,
+                    [name],
+                    file_fingerprints=updated_fp,
+                )
+            else:
+                remapped = remap_snapshot_paths(snapshot, path_map)
+                self.projection.rebuild(
+                    snapshot=remapped,
+                    file_fingerprints=updated_fp,
+                    mark_dirty=False,
+                )
+            self._state(key, "PROJECTION_READY")
+            self._state(key, "COMPLETED")
+        except Exception as exc:
+            raise Unconfirmed(key) from exc
+        return self.operation(key)
+
     def _commit(self, key, op_type, result_id, changes, before, mode):
+        if len(changes) == 1:
+            (only_name,) = changes
+            if only_name != MAIN and only_name in before:
+                return self._commit_single_file(
+                    key, op_type, result_id, only_name, changes[only_name], before, mode
+                )
         candidate = self.stage / "candidate"
         self.stage.mkdir(mode=0o700)
         try:
@@ -582,52 +821,15 @@ class LedgerTransactionCoordinator:
             if not local_mode and set(snapshot.paths) != (set(before) | set(changes)):
                 raise InvalidLedger("Manifest mismatch")
 
-            ids = set()
-            added = None
-            shard_ids = set()
             tx_shards = sorted(set(changes) - {MAIN})
             cand_resolved = candidate.resolve()
-            for entry in snapshot.entries:
-                if not isinstance(entry, data.Transaction) or entry.flag == flags.FLAG_PADDING:
-                    continue
-                identifier = entry.meta.get("bm_id") or entry.meta.get("id")
-                if not isinstance(identifier, str) or not identifier or identifier in ids:
-                    raise InvalidLedger("Duplicate or missing transaction ID")
-                ids.add(identifier)
-                if identifier == result_id:
-                    added = entry
-                if mode == "shard":
-                    if any(p.cost for p in entry.postings):
-                        raise InvalidLedger("Cost lot requires full validation")
-                    filename = entry.meta.get("filename")
-                    if filename:
-                        try:
-                            rel = str(Path(filename).relative_to(cand_resolved))
-                        except ValueError:
-                            rel = None
-                        if rel in tx_shards:
-                            shard_ids.add(identifier)
-
-            if mode == "append":
-                if added is None or any(p.cost for p in added.postings):
-                    raise InvalidLedger("Not a fast-path transaction")
-                with self.engine.connect() as db:
-                    if db.exec_driver_sql(
-                        "SELECT 1 FROM proj_transactions WHERE id=?", (result_id,)
-                    ).first():
-                        raise InvalidLedger("Duplicate transaction ID")
-            elif mode == "shard" and shard_ids:
-                shard_list = sorted(shard_ids)
-                shard_ph = ",".join("?" for _ in tx_shards)
-                with self.engine.connect() as db:
-                    for idx in range(0, len(shard_list), 400):
-                        chunk = shard_list[idx : idx + 400]
-                        id_ph = ",".join("?" for _ in chunk)
-                        if db.exec_driver_sql(
-                            f"SELECT 1 FROM proj_transactions WHERE id IN ({id_ph}) AND source_file NOT IN ({shard_ph}) LIMIT 1",
-                            (*chunk, *tx_shards),
-                        ).first():
-                            raise InvalidLedger("Duplicate transaction ID")
+            added = self._validate_snapshot_ids(
+                snapshot,
+                mode=mode,
+                result_id=result_id,
+                tx_shards=tx_shards,
+                overlay_files_resolved={str(cand_resolved / name) for name in tx_shards},
+            )
 
             _write(self.stage / "manifest.json", json.dumps(manifest).encode(), sync_parent=False)
             _sync_dirs([*candidate_dirs, self.stage, self.root.parent])
