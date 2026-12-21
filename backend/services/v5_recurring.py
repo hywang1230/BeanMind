@@ -32,22 +32,63 @@ def _check_ready(db):
     return meta["operating_currency"]
 
 
+def _normalize_days(values: list[int] | None, fallback: int | None, low: int, high: int) -> list[int]:
+    if values is not None:
+        cleaned: set[int] = set()
+        for v in values:
+            if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high:
+                raise ValueError("Invalid schedule day")
+            cleaned.add(v)
+        return sorted(cleaned)
+    if fallback is not None:
+        if isinstance(fallback, bool) or not isinstance(fallback, int) or not low <= fallback <= high:
+            raise ValueError("Invalid schedule day")
+        return [fallback]
+    return []
+
+
+def _parse_days_json(raw: str | None, fallback: int | None) -> list[int]:
+    if raw:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return sorted({int(v) for v in parsed})
+    return [int(fallback)] if fallback is not None else []
+
+
 def next_occurrence(
     current: date,
     frequency: str,
     interval_val: int,
     day_of_month: int | None = None,
+    days_of_month: list[int] | None = None,
+    days_of_week: list[int] | None = None,
 ) -> date:
     if interval_val < 1:
         raise ValueError("Invalid interval")
     if frequency == "daily":
         return current + timedelta(days=interval_val)
     if frequency == "weekly":
-        return current + timedelta(weeks=interval_val)
+        weekdays = sorted(set(days_of_week)) if days_of_week else [current.weekday()]
+        curr_monday = current - timedelta(days=current.weekday())
+        if len(weekdays) > 1:
+            for wd in weekdays:
+                if wd > current.weekday():
+                    return curr_monday + timedelta(days=wd)
+        return curr_monday + timedelta(weeks=interval_val, days=weekdays[0])
     if frequency == "monthly":
+        month_days = (
+            sorted(set(days_of_month))
+            if days_of_month
+            else [day_of_month if day_of_month is not None else current.day]
+        )
+        if len(month_days) > 1:
+            curr_candidates = sorted({monthly_date(current.year, current.month, d) for d in month_days})
+            for cand in curr_candidates:
+                if cand > current:
+                    return cand
         total_months = (current.year * 12 + (current.month - 1)) + interval_val
         y, m = divmod(total_months, 12)
-        return monthly_date(y, m + 1, day_of_month or current.day)
+        return min(monthly_date(y, m + 1, d) for d in month_days)
     if frequency == "yearly":
         y = current.year + interval_val
         return monthly_date(y, current.month, day_of_month or current.day)
@@ -96,16 +137,21 @@ def _validate_rule_payload(tx_kind: str, payload: dict) -> dict:
 
 
 def _rule_row(row) -> dict:
+    freq = row["frequency"]
+    days_of_month = _parse_days_json(row["days_of_month_json"], row["day_of_month"]) if freq == "monthly" else []
+    days_of_week = _parse_days_json(row["days_of_week_json"], row["day_of_week"]) if freq == "weekly" else []
     return {
         "id": row["id"],
         "name": row["name"],
         "mode": row["mode"],
         "tx_kind": row["tx_kind"],
         "payload": json.loads(row["payload_json"]),
-        "frequency": row["frequency"],
+        "frequency": freq,
         "interval_val": int(row["interval_val"]),
         "day_of_month": row["day_of_month"],
         "day_of_week": row["day_of_week"],
+        "days_of_month": days_of_month,
+        "days_of_week": days_of_week,
         "start_date": row["start_date"],
         "end_date": row["end_date"],
         "next_run_date": row["next_run_date"],
@@ -151,6 +197,53 @@ def list_runs(projection: Projection, *, status: str | None = None, limit: int =
     return [_run_row(r) for r in rows]
 
 
+def _first_run_date(
+    start_date: date,
+    frequency: str,
+    interval_val: int,
+    day_of_month: int | None = None,
+    days_of_month: list[int] | None = None,
+    days_of_week: list[int] | None = None,
+) -> date:
+    if frequency == "weekly" and days_of_week:
+        weekdays = sorted(set(days_of_week))
+        week_monday = start_date - timedelta(days=start_date.weekday())
+        for wd in weekdays:
+            cand = week_monday + timedelta(days=wd)
+            if cand >= start_date:
+                return cand
+        return week_monday + timedelta(weeks=interval_val, days=weekdays[0])
+    if frequency == "monthly" and (days_of_month or day_of_month is not None):
+        month_days = sorted(set(days_of_month)) if days_of_month else [day_of_month]
+        candidates = sorted({monthly_date(start_date.year, start_date.month, d) for d in month_days})
+        for cand in candidates:
+            if cand >= start_date:
+                return cand
+        total_months = (start_date.year * 12 + (start_date.month - 1)) + interval_val
+        y, m = divmod(total_months, 12)
+        return min(monthly_date(y, m + 1, d) for d in month_days)
+    return start_date
+
+
+def _resolve_schedule_days(
+    frequency: str,
+    day_of_month: int | None,
+    day_of_week: int | None,
+    days_of_month: list[int] | None,
+    days_of_week: list[int] | None,
+) -> tuple[int | None, int | None, list[int], list[int]]:
+    if frequency == "monthly":
+        norm_months = _normalize_days(days_of_month, day_of_month, 1, 31)
+        return (norm_months[0] if norm_months else None), None, norm_months, []
+    if frequency == "weekly":
+        norm_weeks = _normalize_days(days_of_week, day_of_week, 0, 6)
+        return None, (norm_weeks[0] if norm_weeks else None), [], norm_weeks
+    if frequency == "yearly":
+        norm_months = _normalize_days(None, day_of_month, 1, 31)
+        return (norm_months[0] if norm_months else None), None, [], []
+    return None, None, [], []
+
+
 def create_rule(
     projection: Projection,
     *,
@@ -162,6 +255,8 @@ def create_rule(
     interval_val: int = 1,
     day_of_month: int | None = None,
     day_of_week: int | None = None,
+    days_of_month: list[int] | None = None,
+    days_of_week: list[int] | None = None,
     start_date: date,
     end_date: date | None = None,
     is_active: bool = True,
@@ -180,13 +275,17 @@ def create_rule(
     ):
         raise ValueError("Invalid recurring rule")
     clean_payload = _validate_rule_payload(tx_kind, payload)
-    first_run = (
-        monthly_date(start_date.year, start_date.month, day_of_month)
-        if frequency == "monthly" and day_of_month is not None
-        else start_date
+    dom_col, dow_col, norm_months, norm_weeks = _resolve_schedule_days(
+        frequency, day_of_month, day_of_week, days_of_month, days_of_week
     )
-    if first_run < start_date:
-        first_run = next_occurrence(first_run, frequency, interval_val, day_of_month)
+    first_run = _first_run_date(
+        start_date,
+        frequency,
+        interval_val,
+        dom_col,
+        days_of_month=norm_months or None,
+        days_of_week=norm_weeks or None,
+    )
     next_run_str = None if (end_date and first_run > end_date) else first_run.isoformat()
     rid = str(uuid7())
     now = _now()
@@ -194,8 +293,8 @@ def create_rule(
         db.exec_driver_sql(
             """INSERT INTO app_recurring_rules
                (id,name,mode,tx_kind,payload_json,frequency,interval_val,day_of_month,day_of_week,
-                start_date,end_date,next_run_date,is_active,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                days_of_month_json,days_of_week_json,start_date,end_date,next_run_date,is_active,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 rid,
                 clean_name,
@@ -204,8 +303,10 @@ def create_rule(
                 json.dumps(clean_payload, ensure_ascii=False, sort_keys=True),
                 frequency,
                 int(interval_val),
-                day_of_month,
-                day_of_week,
+                dom_col,
+                dow_col,
+                json.dumps(norm_months) if norm_months else None,
+                json.dumps(norm_weeks) if norm_weeks else None,
                 start_date.isoformat(),
                 end_date.isoformat() if end_date else None,
                 next_run_str,
@@ -230,6 +331,8 @@ def update_rule(
     interval_val: int = 1,
     day_of_month: int | None = None,
     day_of_week: int | None = None,
+    days_of_month: list[int] | None = None,
+    days_of_week: list[int] | None = None,
     start_date: date,
     end_date: date | None = None,
     is_active: bool = True,
@@ -243,23 +346,73 @@ def update_rule(
         or frequency not in FREQUENCIES
         or interval_val < 1
         or (day_of_month is not None and not 1 <= day_of_month <= 31)
+        or (day_of_week is not None and not 0 <= day_of_week <= 6)
         or (end_date is not None and end_date < start_date)
     ):
         raise ValueError("Invalid recurring rule")
     clean_payload = _validate_rule_payload(tx_kind, payload)
+    dom_col, dow_col, norm_months, norm_weeks = _resolve_schedule_days(
+        frequency, day_of_month, day_of_week, days_of_month, days_of_week
+    )
     now = _now()
     with projection.engine.begin() as db:
         existing = db.exec_driver_sql(
-            "SELECT next_run_date FROM app_recurring_rules WHERE id=?", (rule_id,)
+            """SELECT frequency,interval_val,day_of_month,day_of_week,
+                      days_of_month_json,days_of_week_json,start_date,end_date,next_run_date
+               FROM app_recurring_rules WHERE id=?""",
+            (rule_id,),
         ).mappings().first()
         if not existing:
             raise RecurringNotFound(rule_id)
-        next_run_str = existing["next_run_date"] or start_date.isoformat()
+        prev_months = _parse_days_json(existing["days_of_month_json"], existing["day_of_month"]) if existing["frequency"] == "monthly" else []
+        prev_weeks = _parse_days_json(existing["days_of_week_json"], existing["day_of_week"]) if existing["frequency"] == "weekly" else []
+        schedule_changed = (
+            existing["frequency"] != frequency
+            or int(existing["interval_val"]) != int(interval_val)
+            or existing["day_of_month"] != dom_col
+            or existing["day_of_week"] != dow_col
+            or prev_months != norm_months
+            or prev_weeks != norm_weeks
+            or existing["start_date"] != start_date.isoformat()
+        )
+        if existing["next_run_date"] and not schedule_changed:
+            candidate = date.fromisoformat(existing["next_run_date"])
+        else:
+            first_run = _first_run_date(
+                start_date,
+                frequency,
+                interval_val,
+                dom_col,
+                days_of_month=norm_months or None,
+                days_of_week=norm_weeks or None,
+            )
+            last_run_str = db.exec_driver_sql(
+                "SELECT MAX(scheduled_date) FROM app_recurring_runs WHERE rule_id=?",
+                (rule_id,),
+            ).scalar()
+            last_tx_str = db.exec_driver_sql(
+                "SELECT MAX(scheduled_date) FROM proj_transactions WHERE recurring_rule_id=?",
+                (rule_id,),
+            ).scalar()
+            last_sched_str = max((s for s in (last_run_str, last_tx_str) if s), default=None)
+            if last_sched_str:
+                after_last = next_occurrence(
+                    date.fromisoformat(last_sched_str),
+                    frequency,
+                    interval_val,
+                    dom_col,
+                    days_of_month=norm_months or None,
+                    days_of_week=norm_weeks or None,
+                )
+                candidate = max(first_run, after_last)
+            else:
+                candidate = first_run
+        next_run_str = None if (end_date is not None and candidate > end_date) else candidate.isoformat()
         db.exec_driver_sql(
             """UPDATE app_recurring_rules
                SET name=?,mode=?,tx_kind=?,payload_json=?,frequency=?,interval_val=?,
-                   day_of_month=?,day_of_week=?,start_date=?,end_date=?,next_run_date=?,
-                   is_active=?,updated_at=?
+                   day_of_month=?,day_of_week=?,days_of_month_json=?,days_of_week_json=?,
+                   start_date=?,end_date=?,next_run_date=?,is_active=?,updated_at=?
                WHERE id=?""",
             (
                 clean_name,
@@ -268,8 +421,10 @@ def update_rule(
                 json.dumps(clean_payload, ensure_ascii=False, sort_keys=True),
                 frequency,
                 int(interval_val),
-                day_of_month,
-                day_of_week,
+                dom_col,
+                dow_col,
+                json.dumps(norm_months) if norm_months else None,
+                json.dumps(norm_weeks) if norm_weeks else None,
                 start_date.isoformat(),
                 end_date.isoformat() if end_date else None,
                 next_run_str,
@@ -332,7 +487,14 @@ def _post_recurring_tx(
 
 
 def _advance_next_run(db, rule: dict, from_day: date):
-    nxt = next_occurrence(from_day, rule["frequency"], rule["interval_val"], rule["day_of_month"])
+    nxt = next_occurrence(
+        from_day,
+        rule["frequency"],
+        rule["interval_val"],
+        rule["day_of_month"],
+        days_of_month=rule.get("days_of_month") or None,
+        days_of_week=rule.get("days_of_week") or None,
+    )
     end_d = date.fromisoformat(rule["end_date"]) if rule["end_date"] else None
     nxt_str = None if (end_d and nxt > end_d) else nxt.isoformat()
     db.exec_driver_sql(

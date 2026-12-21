@@ -210,4 +210,179 @@ describe('RecurringPage', () => {
     const postCall = fetch.mock.calls.find(c => c[0] === '/api/v1/recurring/runs/run-1/confirm')
     expect(JSON.parse(postCall![1].body)).toMatchObject({ amount_override: '158.50' })
   })
+
+  it('allows editing an ended recurring rule and submits PUT with updated fields', async () => {
+    const endedRule = {
+      id: 'rule-ended-1',
+      name: '旧宽带',
+      mode: 'auto',
+      tx_kind: 'expense',
+      payload: { account: 'Assets:Cash', category: 'Expenses:Food', amount: '99', currency: 'CNY', narration: '老套餐' },
+      frequency: 'monthly',
+      interval_val: 1,
+      day_of_month: 15,
+      start_date: '2026-01-01',
+      end_date: '2026-01-31',
+      next_run_date: null,
+      is_active: false,
+    }
+    const fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/recurring/rules' && !init?.method) return Response.json({ rules: [endedRule] })
+      if (url === '/api/v1/recurring/runs') return Response.json({ runs: [] })
+      if (url === '/api/v1/accounts') return Response.json({ version: 'v1', currency: 'CNY', accounts: [cash, food] })
+      if (url === '/api/v1/recurring/rules/rule-ended-1' && init?.method === 'PUT') {
+        return Response.json({ ...endedRule, ...JSON.parse(String(init.body)), next_run_date: '2026-02-15' })
+      }
+      return Response.json({})
+    })
+    vi.stubGlobal('fetch', fetch)
+    const pinia = createPinia()
+    const page = mount(RecurringPage, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    expect(page.text()).toContain('已结束')
+    expect(page.text()).toContain('已暂停')
+
+    await page.get('button[aria-label="编辑规则旧宽带"]').trigger('click')
+    await flushPromises()
+
+    expect(page.text()).toContain('编辑周期规则')
+    expect((page.get('input[aria-label="规则名称"]').element as HTMLInputElement).value).toBe('旧宽带')
+    expect((page.get('input[aria-label="周期金额"]').element as HTMLInputElement).value).toBe('99')
+    expect((page.get('input[aria-label="结束日期"]').element as HTMLInputElement).value).toBe('2026-01-31')
+    expect((page.get('input[aria-label="启用周期规则"]').element as HTMLInputElement).checked).toBe(false)
+
+    await page.get('input[aria-label="规则名称"]').setValue('新宽带')
+    await page.get('input[aria-label="周期金额"]').setValue('129')
+    await page.get('input[aria-label="结束日期"]').setValue('2026-12-31')
+    await page.get('input[aria-label="启用周期规则"]').setValue(true)
+    await page.get('form.form-card').trigger('submit')
+    await flushPromises()
+
+    const putCall = fetch.mock.calls.find(c => c[0] === '/api/v1/recurring/rules/rule-ended-1' && c[1]?.method === 'PUT')
+    expect(putCall).toBeTruthy()
+    expect(JSON.parse(String(putCall![1]!.body))).toMatchObject({
+      name: '新宽带',
+      end_date: '2026-12-31',
+      is_active: true,
+      interval_val: 1,
+      payload: {
+        account: 'Assets:Cash',
+        category: 'Expenses:Food',
+        amount: '129',
+        currency: 'CNY',
+      },
+    })
+  })
+
+  it('does not tag a rule without end_date as ended even if next_run_date is null', async () => {
+    const openEndedRule = {
+      id: 'rule-open-1',
+      name: '长期会员',
+      mode: 'confirm',
+      tx_kind: 'expense',
+      payload: { account: 'Assets:Cash', category: 'Expenses:Food', amount: '30', currency: 'CNY', narration: '' },
+      frequency: 'monthly',
+      interval_val: 1,
+      day_of_month: 1,
+      start_date: '2026-01-01',
+      end_date: null,
+      next_run_date: null,
+      is_active: true,
+    }
+    const fetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url === '/api/v1/recurring/rules') return Response.json({ rules: [openEndedRule] })
+      if (url === '/api/v1/recurring/runs') return Response.json({ runs: [] })
+      if (url === '/api/v1/accounts') return Response.json({ version: 'v1', currency: 'CNY', accounts: [cash, food] })
+      return Response.json({})
+    })
+    vi.stubGlobal('fetch', fetch)
+    const pinia = createPinia()
+    const page = mount(RecurringPage, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    expect(page.text()).toContain('长期会员')
+    expect(page.text()).not.toContain('已结束')
+    expect(page.text()).toContain('待排期')
+  })
+
+  it('supports multi-selecting weekdays for weekly rules and multiple days for monthly rules', async () => {
+    const existingWeekly = {
+      id: 'rule-w-1',
+      name: '工作日午餐',
+      mode: 'confirm',
+      tx_kind: 'expense',
+      payload: { account: 'Assets:Cash', category: 'Expenses:Food', amount: '35', currency: 'CNY', narration: '' },
+      frequency: 'weekly',
+      interval_val: 1,
+      day_of_month: null,
+      day_of_week: 0,
+      days_of_month: [],
+      days_of_week: [0, 1, 2],
+      start_date: '2026-01-01',
+      end_date: null,
+      next_run_date: '2026-01-05',
+      is_active: true,
+    }
+    const fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/recurring/rules' && !init?.method) return Response.json({ rules: [existingWeekly] })
+      if (url === '/api/v1/recurring/runs') return Response.json({ runs: [] })
+      if (url === '/api/v1/accounts') return Response.json({ version: 'v1', currency: 'CNY', accounts: [cash, food] })
+      if (url === '/api/v1/recurring/rules' && init?.method === 'POST') {
+        return Response.json({ id: 'rule-m-new', ...JSON.parse(String(init.body)), next_run_date: '2026-01-01' })
+      }
+      if (url === '/api/v1/recurring/rules/rule-w-1' && init?.method === 'PUT') {
+        return Response.json({ ...existingWeekly, ...JSON.parse(String(init.body)) })
+      }
+      return Response.json({})
+    })
+    vi.stubGlobal('fetch', fetch)
+    const pinia = createPinia()
+    const page = mount(RecurringPage, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    expect(page.text()).toContain('每周 一、二、三')
+
+    // Edit weekly rule -> add 周五 (index 4), remove 周二 (index 1) -> [0, 2, 4]
+    await page.get('button[aria-label="编辑规则工作日午餐"]').trigger('click')
+    await flushPromises()
+    expect(page.get('button[aria-label="周一"]').attributes('aria-pressed')).toBe('true')
+    expect(page.get('button[aria-label="周二"]').attributes('aria-pressed')).toBe('true')
+    expect(page.get('button[aria-label="周三"]').attributes('aria-pressed')).toBe('true')
+
+    await page.get('button[aria-label="周二"]').trigger('click')
+    await page.get('button[aria-label="周五"]').trigger('click')
+    await page.get('form.form-card').trigger('submit')
+    await flushPromises()
+
+    const putCall = fetch.mock.calls.find(c => c[0] === '/api/v1/recurring/rules/rule-w-1' && c[1]?.method === 'PUT')
+    expect(JSON.parse(String(putCall![1]!.body))).toMatchObject({
+      frequency: 'weekly',
+      day_of_week: 0,
+      days_of_week: [0, 2, 4],
+    })
+
+    // Create monthly rule selecting 1, 15, 31
+    await page.findAll('button').find(b => b.text().includes('新建规则'))!.trigger('click')
+    await flushPromises()
+    await page.get('input[aria-label="规则名称"]').setValue('月度分次扣款')
+    await page.get('input[aria-label="周期金额"]').setValue('100')
+    // Clear any default active day first
+    for (const btn of page.findAll('.day-grid-month .day-pill.active')) {
+      await btn.trigger('click')
+    }
+    await page.get('button[aria-label="每月1日"]').trigger('click')
+    await page.get('button[aria-label="每月15日"]').trigger('click')
+    await page.get('button[aria-label="每月31日"]').trigger('click')
+    await page.get('form.form-card').trigger('submit')
+    await flushPromises()
+
+    const postCall = fetch.mock.calls.find(c => c[0] === '/api/v1/recurring/rules' && c[1]?.method === 'POST')
+    expect(JSON.parse(String(postCall![1]!.body))).toMatchObject({
+      name: '月度分次扣款',
+      frequency: 'monthly',
+      day_of_month: 1,
+      days_of_month: [1, 15, 31],
+    })
+  })
 })

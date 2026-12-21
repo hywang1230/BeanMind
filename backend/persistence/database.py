@@ -94,4 +94,9 @@ def open_database(path: Path) -> Engine:
             INSERT OR IGNORE INTO proj_meta VALUES ('schema_version','5'),('state','DIRTY'),('projection_version','0');
             COMMIT;
         """)
+        rec_cols = {r[1] for r in db.execute("PRAGMA table_info(app_recurring_rules)").fetchall()}
+        if "days_of_month_json" not in rec_cols:
+            db.execute("ALTER TABLE app_recurring_rules ADD COLUMN days_of_month_json TEXT")
+        if "days_of_week_json" not in rec_cols:
+            db.execute("ALTER TABLE app_recurring_rules ADD COLUMN days_of_week_json TEXT")
     return engine

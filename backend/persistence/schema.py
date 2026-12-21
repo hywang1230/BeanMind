@@ -187,6 +187,8 @@ CREATE TABLE IF NOT EXISTS app_recurring_rules (
     interval_val   INTEGER NOT NULL DEFAULT 1,
     day_of_month   INTEGER,
     day_of_week    INTEGER,
+    days_of_month_json TEXT,
+    days_of_week_json  TEXT,
     start_date     TEXT NOT NULL,
     end_date       TEXT,
     next_run_date  TEXT,

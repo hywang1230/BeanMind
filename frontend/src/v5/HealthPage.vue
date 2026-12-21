@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, onMounted, ref } from 'vue'
+import { inject, onMounted, ref, watch } from 'vue'
 import { Activity, CheckCircle2, RefreshCw, Search, ShieldAlert } from 'lucide-vue-next'
 import { SHELL_KEY } from './shell'
 
@@ -85,6 +85,7 @@ async function lookupOperation() {
   opResult.value = `类型 ${d.op_type} · 状态 ${d.state}${d.result_id ? ' · 结果 ' + d.result_id : ''}`
 }
 
+if (shell) watch(shell.ledgerTick, loadHealth)
 onMounted(loadHealth)
 </script>
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from 'vue'
-import { Check, Play, Plus, RefreshCw, SkipForward, Trash2 } from 'lucide-vue-next'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
+import { Check, Pencil, Play, Plus, RefreshCw, SkipForward, Trash2 } from 'lucide-vue-next'
 import { isPositive } from '../utils/decimal'
 import { accountSelectOptions, type AccountList } from './accounts'
 import AppleSelect, { type SelectOption } from './AppleSelect.vue'
@@ -18,6 +18,9 @@ type Rule = {
   frequency: 'daily' | 'weekly' | 'monthly' | 'yearly'
   interval_val: number
   day_of_month: number | null
+  day_of_week?: number | null
+  days_of_month?: number[]
+  days_of_week?: number[]
   start_date: string
   end_date: string | null
   next_run_date: string | null
@@ -51,22 +54,47 @@ const confirmOverrides = ref<Record<string, string>>({})
 // Manual execute "as_scheduled" toggle
 const asScheduled = ref(true)
 
-// New rule form
+// Create / Edit rule form
 const today = new Date()
 const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+const todayWeekday = (today.getDay() + 6) % 7
+const weekdayShort = ['一', '二', '三', '四', '五', '六', '日']
+const weekdayFull = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const monthDayNumbers = Array.from({ length: 31 }, (_, i) => i + 1)
+
+function weekdayFromIso(iso: string): number {
+  const parts = iso.split('-').map(Number)
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return todayWeekday
+  return (new Date(parts[0]!, parts[1]! - 1, parts[2]!).getDay() + 6) % 7
+}
+
+function dayFromIso(iso: string): number {
+  const day = Number(iso.split('-')[2])
+  return Number.isInteger(day) && day >= 1 && day <= 31 ? day : today.getDate()
+}
+
+const formEl = ref<HTMLFormElement | null>(null)
 const showForm = ref(false)
+const editingRuleId = ref<string | null>(null)
+const editingCurrency = ref('')
+const editingPayee = ref('')
 const name = ref('')
 const mode = ref<'auto' | 'confirm'>('confirm')
 const txKind = ref<'expense' | 'income' | 'transfer'>('expense')
 const frequency = ref<'daily' | 'weekly' | 'monthly' | 'yearly'>('monthly')
-const dayOfMonth = ref<number | ''>(today.getDate())
+const intervalVal = ref<number | ''>(1)
+const daysOfMonth = ref<number[]>([today.getDate()])
+const daysOfWeek = ref<number[]>([todayWeekday])
 const startDate = ref(todayIso)
+const endDate = ref('')
+const isActive = ref(true)
 const category = ref('')
 const account = ref('')
 const toAccount = ref('')
 const amount = ref('')
 const narration = ref('')
 const savingRule = ref(false)
+let hydratingForm = false
 
 const locked = computed(() => phase.value === 'saving' || phase.value === 'unconfirmed')
 watch(locked, val => emit('lock', val), { flush: 'sync' })
@@ -96,15 +124,67 @@ const frequencyOptions: SelectOption[] = [
 ]
 const pendingRuns = computed(() => runs.value.filter(r => r.status === 'pending_confirm'))
 const historyRuns = computed(() => runs.value.filter(r => r.status !== 'pending_confirm'))
+const dateRangeInvalid = computed(() => !!endDate.value && !!startDate.value && endDate.value < startDate.value)
+const parsedInterval = computed(() => {
+  const n = Number(intervalVal.value)
+  return Number.isInteger(n) && n >= 1 && n <= 365 ? n : 0
+})
+const scheduleDaysInvalid = computed(() =>
+  (frequency.value === 'weekly' && daysOfWeek.value.length === 0) ||
+  (frequency.value === 'monthly' && daysOfMonth.value.length === 0),
+)
 const canSaveRule = computed(() =>
   !savingRule.value &&
   !!name.value.trim() &&
   isPositive(amount.value) &&
+  parsedInterval.value >= 1 &&
+  !!startDate.value &&
+  !dateRangeInvalid.value &&
+  !scheduleDaysInvalid.value &&
   !!account.value &&
   (txKind.value === 'transfer' ? !!toAccount.value && toAccount.value !== account.value : !!category.value),
 )
 
+function toggleWeekday(wd: number) {
+  if (daysOfWeek.value.includes(wd)) {
+    daysOfWeek.value = daysOfWeek.value.filter(v => v !== wd)
+  } else {
+    daysOfWeek.value = [...daysOfWeek.value, wd].sort((a, b) => a - b)
+  }
+}
+
+function toggleMonthDay(day: number) {
+  if (daysOfMonth.value.includes(day)) {
+    daysOfMonth.value = daysOfMonth.value.filter(v => v !== day)
+  } else {
+    daysOfMonth.value = [...daysOfMonth.value, day].sort((a, b) => a - b)
+  }
+}
+
+function formatScheduleBadge(rule: Rule): string {
+  const prefix = rule.interval_val > 1
+    ? `每${rule.interval_val}${freqLabels[rule.frequency]?.slice(1) || ''}`
+    : (freqLabels[rule.frequency] || rule.frequency)
+  if (rule.frequency === 'weekly') {
+    const days = rule.days_of_week?.length
+      ? rule.days_of_week
+      : (rule.day_of_week != null ? [rule.day_of_week] : [])
+    if (days.length) return `${prefix} ${days.map(d => weekdayShort[d] ?? d).join('、')}`
+  }
+  if (rule.frequency === 'monthly') {
+    const days = rule.days_of_month?.length
+      ? rule.days_of_month
+      : (rule.day_of_month != null ? [rule.day_of_month] : [])
+    if (days.length) {
+      const summary = days.length <= 5 ? `${days.join('、')}日` : `${days.slice(0, 4).join('、')}日等${days.length}天`
+      return `${prefix} ${summary}`
+    }
+  }
+  return prefix
+}
+
 function reconcileDefaults() {
+  if (hydratingForm) return
   const funds = fundingAccounts.value
   if (!funds.some(a => a.name === account.value)) account.value = funds[0]?.name ?? ''
   if (txKind.value === 'transfer') {
@@ -122,6 +202,79 @@ watch([txKind, account], reconcileDefaults)
 const freqLabels: Record<string, string> = { daily: '每天', weekly: '每周', monthly: '每月', yearly: '每年' }
 const statusLabels: Record<string, string> = { executed: '已入账', skipped: '已跳过', failed: '失败', pending_confirm: '待确认' }
 
+function isRuleEnded(rule: Rule): boolean {
+  return !!rule.end_date && !rule.next_run_date
+}
+
+function resetFormFields() {
+  hydratingForm = true
+  editingRuleId.value = null
+  editingCurrency.value = ''
+  editingPayee.value = ''
+  name.value = ''
+  mode.value = 'confirm'
+  txKind.value = 'expense'
+  frequency.value = 'monthly'
+  intervalVal.value = 1
+  daysOfMonth.value = [today.getDate()]
+  daysOfWeek.value = [todayWeekday]
+  startDate.value = todayIso
+  endDate.value = ''
+  isActive.value = true
+  amount.value = ''
+  narration.value = ''
+  hydratingForm = false
+  reconcileDefaults()
+}
+
+function toggleCreateForm() {
+  if (showForm.value && !editingRuleId.value) {
+    showForm.value = false
+    return
+  }
+  resetFormFields()
+  error.value = ''
+  showForm.value = true
+}
+
+function startEdit(rule: Rule) {
+  hydratingForm = true
+  editingRuleId.value = rule.id
+  editingCurrency.value = rule.payload.currency || accountList.value?.currency || 'CNY'
+  editingPayee.value = rule.payload.payee ?? ''
+  name.value = rule.name
+  mode.value = rule.mode
+  txKind.value = rule.tx_kind
+  frequency.value = rule.frequency
+  intervalVal.value = rule.interval_val || 1
+  daysOfMonth.value = rule.days_of_month?.length
+    ? [...rule.days_of_month]
+    : (rule.day_of_month != null ? [rule.day_of_month] : [dayFromIso(rule.start_date)])
+  daysOfWeek.value = rule.days_of_week?.length
+    ? [...rule.days_of_week]
+    : (rule.day_of_week != null ? [rule.day_of_week] : [weekdayFromIso(rule.start_date)])
+  startDate.value = rule.start_date
+  endDate.value = rule.end_date ?? ''
+  isActive.value = rule.is_active
+  account.value = rule.payload.account
+  category.value = rule.payload.category ?? ''
+  toAccount.value = rule.payload.to_account ?? ''
+  amount.value = rule.payload.amount
+  narration.value = rule.payload.narration ?? ''
+  error.value = ''
+  notice.value = ''
+  showForm.value = true
+  nextTick(() => {
+    hydratingForm = false
+    formEl.value?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+  })
+}
+
+function cancelForm() {
+  showForm.value = false
+  editingRuleId.value = null
+}
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -136,7 +289,7 @@ async function load() {
     runs.value = (await runRes.json()).runs ?? []
     if (aRes.ok) {
       accountList.value = await aRes.json()
-      reconcileDefaults()
+      if (!editingRuleId.value) reconcileDefaults()
     }
   } catch {
     error.value = '无法读取周期记账数据，请检查账本投影。'
@@ -157,40 +310,51 @@ watch(phase, state => {
   }
 })
 
+if (shell) watch(shell.ledgerTick, load)
+
 onMounted(load)
 
-async function createRule() {
+async function saveRule() {
   if (!canSaveRule.value) return
   savingRule.value = true
   error.value = ''
   notice.value = ''
+  const isEditing = !!editingRuleId.value
   try {
     const payload: Record<string, unknown> = {
       account: account.value,
       amount: amount.value.trim(),
-      currency: accountList.value?.currency ?? 'CNY',
+      currency: (isEditing ? editingCurrency.value : '') || accountList.value?.currency || 'CNY',
       narration: narration.value.trim(),
+      ...(isEditing && editingPayee.value.trim() ? { payee: editingPayee.value.trim() } : {}),
       ...(txKind.value === 'transfer' ? { to_account: toAccount.value } : { category: category.value }),
     }
-    const res = await fetch('/api/v1/recurring/rules', {
-      method: 'POST',
+    const url = isEditing
+      ? `/api/v1/recurring/rules/${encodeURIComponent(editingRuleId.value!)}`
+      : '/api/v1/recurring/rules'
+    const res = await fetch(url, {
+      method: isEditing ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: name.value.trim(),
         mode: mode.value,
         tx_kind: txKind.value,
         frequency: frequency.value,
-        day_of_month: frequency.value === 'monthly' && dayOfMonth.value !== '' ? Number(dayOfMonth.value) : null,
+        interval_val: parsedInterval.value,
+        day_of_month: frequency.value === 'monthly' ? (daysOfMonth.value[0] ?? null) : null,
+        day_of_week: frequency.value === 'weekly' ? (daysOfWeek.value[0] ?? null) : null,
+        days_of_month: frequency.value === 'monthly' ? [...daysOfMonth.value] : null,
+        days_of_week: frequency.value === 'weekly' ? [...daysOfWeek.value] : null,
         start_date: startDate.value,
+        end_date: endDate.value || null,
+        is_active: isActive.value,
         payload,
       }),
     })
     if (!res.ok) throw new Error()
     showForm.value = false
-    name.value = ''
-    amount.value = ''
-    narration.value = ''
-    notice.value = '已创建周期规则'
+    resetFormFields()
+    notice.value = isEditing ? '已更新周期规则' : '已创建周期规则'
     await load()
   } catch {
     error.value = '保存周期规则失败，请检查科目、日期与金额。'
@@ -254,6 +418,7 @@ async function skipRun(run: RunItem) {
 async function removeRule(rule: Rule) {
   const res = await fetch(`/api/v1/recurring/rules/${encodeURIComponent(rule.id)}`, { method: 'DELETE' })
   if (res.ok) {
+    if (editingRuleId.value === rule.id) cancelForm()
     notice.value = '已删除周期规则（历史执行记录已保留）'
     await load()
   }
@@ -268,7 +433,7 @@ async function removeRule(rule: Rule) {
         <button type="button" class="secondary-btn" :disabled="scanning || locked" @click="scanNow">
           <RefreshCw :size="15" />{{ scanning ? '扫描中…' : '立即扫描' }}
         </button>
-        <button type="button" class="primary" @click="showForm = !showForm">
+        <button type="button" class="primary" @click="toggleCreateForm">
           <Plus :size="16" />新建规则
         </button>
       </div>
@@ -281,9 +446,9 @@ async function removeRule(rule: Rule) {
       <button type="button" :disabled="checking" @click="check">核对提交结果</button>
     </aside>
 
-    <!-- Create rule form -->
-    <form v-if="showForm" class="panel form-card" @submit.prevent="createRule">
-      <h2>新建周期规则</h2>
+    <!-- Create / Edit rule form -->
+    <form v-if="showForm" ref="formEl" class="panel form-card" @submit.prevent="saveRule">
+      <h2>{{ editingRuleId ? '编辑周期规则' : '新建周期规则' }}</h2>
       <div class="grid-2">
         <label class="field"><span>规则名称</span><input v-model="name" required maxlength="60" placeholder="如：房租 / 订阅" aria-label="规则名称" /></label>
         <div class="field"><span>执行模式</span>
@@ -305,15 +470,52 @@ async function removeRule(rule: Rule) {
         <div class="field"><span>频率</span>
           <AppleSelect v-model="frequency" aria-label="周期频率" placeholder="选择频率" :options="frequencyOptions" :searchable="false" />
         </div>
-        <label v-if="frequency === 'monthly'" class="field"><span>每月几日（1–31，月末自动钳位）</span>
-          <input v-model="dayOfMonth" type="number" min="1" max="31" aria-label="每月执行日" />
+        <label class="field"><span>周期步长（每 N 周期）</span>
+          <input v-model="intervalVal" type="number" min="1" max="365" aria-label="周期步长" required />
         </label>
+        <div v-if="frequency === 'weekly'" class="field field-span">
+          <span>每周执行日（可多选：{{ daysOfWeek.length ? daysOfWeek.map(d => weekdayFull[d]).join('、') : '请至少选择 1 天' }}）</span>
+          <div class="day-grid day-grid-week" role="group" aria-label="每周执行日">
+            <button
+              v-for="(label, idx) in weekdayShort"
+              :key="idx"
+              type="button"
+              class="day-pill"
+              :class="{ active: daysOfWeek.includes(idx) }"
+              :aria-pressed="daysOfWeek.includes(idx)"
+              :aria-label="weekdayFull[idx]"
+              @click="toggleWeekday(idx)"
+            >{{ label }}</button>
+          </div>
+        </div>
+        <div v-if="frequency === 'monthly'" class="field field-span">
+          <span>每月执行日（可多选，月末自动钳位：{{ daysOfMonth.length ? daysOfMonth.join('、') + ' 日' : '请至少选择 1 天' }}）</span>
+          <div class="day-grid day-grid-month" role="group" aria-label="每月执行日">
+            <button
+              v-for="d in monthDayNumbers"
+              :key="d"
+              type="button"
+              class="day-pill"
+              :class="{ active: daysOfMonth.includes(d) }"
+              :aria-pressed="daysOfMonth.includes(d)"
+              :aria-label="`每月${d}日`"
+              @click="toggleMonthDay(d)"
+            >{{ d }}</button>
+          </div>
+        </div>
         <label class="field"><span>开始日期</span><input v-model="startDate" type="date" aria-label="开始日期" required /></label>
+        <label class="field"><span>结束日期（选填，留空不设截止）</span><input v-model="endDate" type="date" aria-label="结束日期" /></label>
         <label class="field"><span>备注</span><input v-model="narration" maxlength="200" placeholder="选填" aria-label="周期备注" /></label>
       </div>
+      <label class="check-label">
+        <input v-model="isActive" type="checkbox" aria-label="启用周期规则" />
+        启用该规则（取消勾选则暂停自动扫描）
+      </label>
+      <p v-if="dateRangeInvalid" class="warn-text" role="alert">结束日期不能早于开始日期</p>
+      <p v-if="scheduleDaysInvalid" class="warn-text" role="alert">请至少选择 1 个执行日</p>
       <footer class="form-foot">
-        <button type="button" @click="showForm = false">取消</button>
-        <button type="submit" class="primary" :disabled="!canSaveRule">保存规则</button>
+        <button type="button" @click="cancelForm">取消</button>
+        <button type="submit" class="primary" :disabled="!canSaveRule">{{ editingRuleId ? '保存修改' : '保存规则' }}</button>
       </footer>
     </form>
 
@@ -355,12 +557,18 @@ async function removeRule(rule: Rule) {
             <div class="title-line">
               <strong>{{ rule.name }}</strong>
               <span class="badge">{{ rule.mode === 'auto' ? '自动入账' : '待确认' }}</span>
-              <span class="badge">{{ freqLabels[rule.frequency] }}</span>
+              <span class="badge">{{ formatScheduleBadge(rule) }}</span>
+              <span v-if="isRuleEnded(rule)" class="badge">已结束</span>
+              <span v-if="!rule.is_active" class="badge">已暂停</span>
             </div>
-            <small>下次计划：{{ rule.next_run_date || '已结束' }}</small>
+            <small>
+              下次计划：{{ rule.next_run_date || (isRuleEnded(rule) ? '已结束' : '待排期') }}
+              <template v-if="rule.end_date"> · 截止 {{ rule.end_date }}</template>
+            </small>
           </div>
           <div class="rule-right">
             <MoneyText :value="rule.payload.amount" :currency="rule.payload.currency" />
+            <button type="button" :disabled="locked" :aria-label="'编辑规则' + rule.name" @click="startEdit(rule)"><Pencil :size="14" />编辑</button>
             <button type="button" :disabled="locked" :aria-label="'立即执行' + rule.name" @click="executeNow(rule)"><Play :size="14" />立即执行</button>
             <button type="button" class="del-btn" :aria-label="'删除规则' + rule.name" :disabled="locked" @click="removeRule(rule)"><Trash2 :size="15" /></button>
           </div>
@@ -393,8 +601,16 @@ async function removeRule(rule: Rule) {
 .section-card, .form-card { display:grid; gap:14px; }
 .section-card h2, .form-card h2 { margin:0; font-size:16px; }
 .warn-box { padding:12px 14px; border-radius:var(--radius-md); background:var(--warn-soft); color:var(--warn); font-size:13px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.warn-text { margin:0; font-size:12.5px; color:var(--expense); }
 .grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 .grid-2 > * { min-width:0; }
+.field-span { grid-column:1 / -1; }
+.day-grid { display:grid; gap:6px; }
+.day-grid-week { grid-template-columns:repeat(7,minmax(0,1fr)); }
+.day-grid-month { grid-template-columns:repeat(7,minmax(0,1fr)); }
+.day-pill { min-height:34px; padding:4px 0; border-radius:9px; border:1px solid var(--line); background:var(--subtle); color:var(--ink); font-size:13px; font-weight:500; justify-content:center; }
+.day-pill:hover:not(:disabled) { border-color:var(--line-strong); background:var(--hover); }
+.day-pill.active { background:var(--soft); border-color:var(--accent); color:var(--brand-text); font-weight:700; }
 .field { display:grid; gap:5px; font-size:13px; color:var(--muted); min-width:0; }
 .field input, .field select, .override-input { min-height:40px; border:1px solid var(--line); background:var(--subtle); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
 .field select { text-overflow:ellipsis; }
