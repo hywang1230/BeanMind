@@ -310,6 +310,18 @@ export function txAccountsSummary(tx: TransactionView): string {
   return [...new Set(names)].join(' · ')
 }
 
+export function txMemoParts(tx: TransactionView): { primary: string; secondary: string } {
+  const payee = tx.payee?.trim() ?? ''
+  const narration = tx.narration?.trim() ?? ''
+  if (payee && narration) return { primary: payee, secondary: narration }
+  return { primary: payee || narration, secondary: '' }
+}
+
+export function txMemoText(tx: TransactionView): string {
+  const { primary, secondary } = txMemoParts(tx)
+  return secondary ? `${primary} · ${secondary}` : primary
+}
+
 export function txToPresetTemplate(tx: TransactionView): TemplateRecord {
   const kind: TxMode = tx.tx_kind === 'income' ? 'income' : tx.tx_kind === 'transfer' ? 'transfer' : 'expense'
   const primary = txPrimaryAmount(tx)

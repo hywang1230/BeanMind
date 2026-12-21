@@ -45,8 +45,8 @@ function press(key: AmountKey) {
 </template>
 
 <style scoped>
-.keypad { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-top:12px; }
-.keypad button { min-height:46px; font-size:18px; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:12px; font-weight:600; }
+.keypad { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-top:12px; touch-action:none; user-select:none; -webkit-user-select:none; }
+.keypad button { min-height:46px; font-size:18px; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:12px; font-weight:600; touch-action:manipulation; }
 .keypad button:hover:not(:disabled) { background:var(--soft); color:var(--accent); }
 .keypad .op { color:var(--accent); font-size:20px; }
 .keypad .submit { grid-column:span 2; background:var(--accent); color:var(--on); border-color:var(--accent); font-size:16px; }

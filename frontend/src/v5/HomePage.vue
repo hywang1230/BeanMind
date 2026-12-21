@@ -6,7 +6,7 @@ import MoneyText from './MoneyText.vue'
 import TransactionDetailDrawer from './TransactionDetailDrawer.vue'
 import { usePreferences } from './preferences'
 import { SHELL_KEY } from './shell'
-import { txAccountsSummary, txPrimaryAmount, type TemplateRecord, type TransactionView } from './transactions'
+import { TX_KIND_LABELS, txAccountsSummary, txMemoParts, txMemoText, txPrimaryAmount, type TemplateRecord, type TransactionView } from './transactions'
 
 type Summary = {
   income: string | null
@@ -152,6 +152,13 @@ function compactNet(net: string | null): string {
   const neg = net.startsWith('-')
   const intPart = (neg ? net.slice(1) : net).split('.')[0] || '0'
   return `${neg ? '-' : '+'}${intPart}`
+}
+
+function kindChipClass(kind: string): string {
+  if (kind === 'expense' || kind === 'split') return 'expense'
+  if (kind === 'income' || kind === 'refund') return 'income'
+  if (kind === 'transfer') return 'transfer'
+  return 'warn'
 }
 
 function txAmountColor(kind: string): string {
@@ -334,12 +341,14 @@ onBeforeUnmount(() => {
           <div v-if="recent.length" class="mob-tx-list">
             <button v-for="tx in recent" :key="tx.id" type="button" class="mob-tx-row" @click="activeTxId = tx.id">
               <div class="mob-tx-left">
-                <span class="tx-icon" :class="txAmountColor(tx.tx_kind)">
+                <span class="tx-icon" :class="tx.tx_kind">
                   <component :is="txIconComponent(tx.tx_kind)" :size="16" />
                 </span>
                 <div class="mob-tx-meta">
-                  <strong class="tx-title-ellipsis">{{ tx.payee || tx.narration || '无备注' }}</strong>
-                  <span class="tx-sub-ellipsis">{{ tx.tx_date.slice(5) }} · {{ txAccountsSummary(tx) }}</span>
+                  <strong class="tx-title-ellipsis">{{ txAccountsSummary(tx) }}</strong>
+                  <span class="tx-sub-ellipsis">
+                    {{ tx.tx_date.slice(5) }}<template v-if="txMemoText(tx)"> · {{ txMemoText(tx) }}</template>
+                  </span>
                 </div>
               </div>
               <span class="tx-amt-col" :class="txAmountColor(tx.tx_kind)">
@@ -484,22 +493,26 @@ onBeforeUnmount(() => {
                 <thead>
                   <tr>
                     <th>日期</th>
-                    <th>商户与备注</th>
+                    <th>类型</th>
                     <th>分类与账户</th>
-                    <th class="right">金额</th>
+                    <th class="right num">金额</th>
+                    <th>商户与备注</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="tx in recent" :key="tx.id" @click="activeTxId = tx.id">
                     <td class="c-muted nowrap">{{ tx.tx_date.slice(5) }}</td>
-                    <td>
-                      <strong class="row-title">{{ tx.payee || tx.narration || '无备注' }}</strong>
-                      <div v-if="tx.payee && tx.narration" class="row-sub">{{ tx.narration }}</div>
-                    </td>
-                    <td class="c-muted">{{ txAccountsSummary(tx) }}</td>
-                    <td class="right nowrap fw-bold" :class="txAmountColor(tx.tx_kind)">
+                    <td class="nowrap"><span class="v5-chip" :class="kindChipClass(tx.tx_kind)">{{ TX_KIND_LABELS[tx.tx_kind] || tx.tx_kind }}</span></td>
+                    <td class="account-cell">{{ txAccountsSummary(tx) }}</td>
+                    <td class="right num nowrap fw-bold" :class="txAmountColor(tx.tx_kind)">
                       <span v-if="txPrimaryAmount(tx).sign">{{ txPrimaryAmount(tx).sign }}</span>
                       <MoneyText :value="txPrimaryAmount(tx).amount" :currency="txPrimaryAmount(tx).currency" />
+                    </td>
+                    <td class="memo-cell">
+                      <div v-if="txMemoParts(tx).primary" class="memo-main">
+                        <strong class="row-title">{{ txMemoParts(tx).primary }}</strong>
+                        <span v-if="txMemoParts(tx).secondary" class="row-sub">· {{ txMemoParts(tx).secondary }}</span>
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -675,10 +688,13 @@ onBeforeUnmount(() => {
   padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--subtle);
 }
 .mini-tx-table th.right, .mini-tx-table td.right { text-align: right; }
+.mini-tx-table th.num, .mini-tx-table td.num { padding-right: 16px; }
 .mini-tx-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .mini-tx-table tbody tr { cursor: pointer; transition: background .1s; }
 .mini-tx-table tbody tr:hover { background: var(--hover); }
 .mini-tx-table tbody tr:last-child td { border-bottom: none; }
+.account-cell { color: var(--ink); font-weight: 500; }
+.memo-main { display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap; }
 .row-title { font-weight: 600; color: var(--ink); font-size: 13px; }
 .row-sub { font-size: 11.5px; color: var(--muted-2); }
 .nowrap { white-space: nowrap; }
@@ -740,9 +756,12 @@ onBeforeUnmount(() => {
 .mob-tx-row:last-child { border-bottom: none; }
 .mob-tx-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 .tx-icon {
-  width: 34px; height: 34px; border-radius: 9px; background: var(--subtle);
+  width: 36px; height: 36px; border-radius: 11px; background: var(--subtle);
   display: grid; place-items: center; flex-shrink: 0;
 }
+.tx-icon.expense, .tx-icon.split { background: var(--expense-soft); color: var(--expense); }
+.tx-icon.income, .tx-icon.refund { background: var(--income-soft); color: var(--income); }
+.tx-icon.transfer { background: var(--transfer-soft); color: var(--transfer); }
 .mob-tx-meta { min-width: 0; display: grid; gap: 1px; }
 .tx-title-ellipsis { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-sub-ellipsis { font-size: 11.5px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

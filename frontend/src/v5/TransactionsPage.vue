@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeftRight, Briefcase, CheckSquare, Coins, RotateCcw, Search, ShieldAlert, ShoppingBag, X } from 'lucide-vue-next'
+import { ArrowLeftRight, Briefcase, Calendar, CheckSquare, Coins, RotateCcw, Search, ShieldAlert, ShoppingBag, X } from 'lucide-vue-next'
 import { accountSelectOptions, type Account } from './accounts'
 import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
@@ -10,6 +10,8 @@ import { useOperation } from './useOperation'
 import {
   TX_KIND_LABELS,
   txAccountsSummary,
+  txMemoParts,
+  txMemoText,
   txPrimaryAmount,
   type TemplateRecord,
   type TransactionListResponse,
@@ -118,18 +120,6 @@ function txIconComponent(kind: string) {
   if (kind === 'transfer') return ArrowLeftRight
   if (kind.startsWith('reimb')) return Briefcase
   return ShoppingBag
-}
-
-function txMemoParts(tx: TransactionView): { primary: string; secondary: string } {
-  const payee = tx.payee?.trim() ?? ''
-  const narration = tx.narration?.trim() ?? ''
-  if (payee && narration) return { primary: payee, secondary: narration }
-  return { primary: payee || narration, secondary: '' }
-}
-
-function txMemoText(tx: TransactionView): string {
-  const { primary, secondary } = txMemoParts(tx)
-  return secondary ? `${primary} · ${secondary}` : primary
 }
 
 const groupedByDate = computed(() => {
@@ -303,8 +293,16 @@ onBeforeUnmount(() => {
           :searchable="false"
         />
       </div>
-      <input v-model="startDate" type="date" aria-label="开始日期" class="compact-date" />
-      <input v-model="endDate" type="date" aria-label="结束日期" class="compact-date" />
+      <label class="date-field" :class="{ empty: !startDate }">
+        <span class="date-display" aria-hidden="true">{{ startDate || '开始日期' }}</span>
+        <Calendar :size="14" class="date-icon" aria-hidden="true" />
+        <input v-model="startDate" type="date" aria-label="开始日期" class="compact-date" />
+      </label>
+      <label class="date-field" :class="{ empty: !endDate }">
+        <span class="date-display" aria-hidden="true">{{ endDate || '结束日期' }}</span>
+        <Calendar :size="14" class="date-icon" aria-hidden="true" />
+        <input v-model="endDate" type="date" aria-label="结束日期" class="compact-date" />
+      </label>
       <button v-if="hasFilters" type="button" class="secondary-btn reset-btn" @click="clearFilters">清空筛选</button>
     </div>
 
@@ -491,9 +489,22 @@ onBeforeUnmount(() => {
 }
 .clear-x { position: absolute; right: 3px; min-height: 28px; width: 28px; padding: 0; color: var(--muted); }
 .filter-select { flex: 0 1 132px; min-width: 112px; }
+.date-field {
+  position: relative; display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-height: 36px; min-width: 128px; padding: 5px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface); color: var(--ink); font-size: 12.5px; cursor: pointer;
+  box-sizing: border-box;
+}
+.date-field.empty .date-display { color: var(--muted-2); }
+.date-field:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--accent); }
+.date-display { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.date-icon { flex: none; color: var(--muted-2); pointer-events: none; }
 .compact-date {
-  min-height: 36px; padding: 5px 9px; border: 1px solid var(--line); border-radius: var(--radius-md);
-  background: var(--surface); color: var(--ink); font-size: 12.5px;
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; margin: 0;
+}
+.compact-date::-webkit-calendar-picker-indicator {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer;
 }
 .reset-btn { min-height: 36px; font-size: 12.5px; padding: 5px 10px; }
 .tx-summary-bar {
@@ -573,7 +584,8 @@ onBeforeUnmount(() => {
   .seg-tabs { width: 100%; justify-content: space-between; }
   .seg-tabs button { flex: 1; }
   .filter-select { flex: 1 1 120px; }
-  .compact-date { font-size: 16px; flex: 1 1 130px; min-width: 0; min-height: 44px; }
+  .date-field { flex: 1 1 130px; min-width: 0; min-height: 44px; padding: 6px 12px; font-size: 14px; }
+  .compact-date { font-size: 16px; }
   .reset-btn { min-height: 44px; }
   .batch-select { flex: 1 1 140px; max-width: none; }
   .batch-bar { position: sticky; top: 58px; z-index: 10; box-shadow: var(--shadow-lg); padding: 10px 12px; gap: 8px; }

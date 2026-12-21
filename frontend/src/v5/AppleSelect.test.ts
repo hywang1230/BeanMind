@@ -45,12 +45,13 @@ describe('AppleSelect', () => {
 
     await trigger.trigger('click')
     await flushPromises()
+    const search = wrapper.get('input[role="searchbox"]')
+    expect(document.activeElement).not.toBe(search.element)
     const listed = wrapper.findAll('[role="option"]')
     expect(listed).toHaveLength(3)
     expect(listed[0]!.text()).toContain('经典白')
     expect(listed[0]!.text()).toContain('信用卡 · 招行')
 
-    const search = wrapper.get('input[role="searchbox"]')
     await search.setValue('招行')
     await flushPromises()
     expect(wrapper.findAll('[role="option"]')).toHaveLength(1)
