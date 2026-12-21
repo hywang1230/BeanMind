@@ -80,17 +80,6 @@ export function appendAmountKey(
 }
 
 /**
- * Seed the expression from a committed model value.
- * Zero placeholders start blank so the user can type a fresh amount.
- */
-export function expressionFromModel(modelValue: string): string {
-  const raw = String(modelValue ?? '').trim()
-  if (!raw) return ''
-  if (raw === '0' || raw === '0.' || /^0\.0+$/.test(raw)) return ''
-  return raw
-}
-
-/**
  * Evaluate a simple + / - expression left to right using decimal strings.
  * Empty / incomplete expressions return ''.
  */

@@ -1,16 +1,15 @@
-# BeanMind
+# BeanMind 5.0
 
 BeanMind 是基于 Beancount 的单机个人财务系统，固定为单部署、单账本、单写者。
 
-- Beancount 是账户、交易、分录和汇率的唯一真值。
-- SQLite 保存应用数据和可从 Beancount 重建的查询投影。
-- 后端使用 FastAPI、同步 SQLAlchemy；前端使用 Vue 3、TypeScript、Vue Router、Vant 4 和 Vite。
-- 可选 AI 月度复盘通过 OpenAI-compatible Chat Completions 调用模型。
-- 不提供登录、权限、远端同步或应用内备份；备份由 NAS 或部署环境负责。
+- **Beancount 唯一财务真源**：采用显式 `include` 分片账本结构（`meta/`、`prices/`、`assertions/`、`transactions/YYYY/MM.bean`），所有写操作经单一写协调器原子提交并分级校验。
+- **SQLite v5 确定性投影**：保存应用配置与可随时重建的查询投影；全链路禁止浮点金额运算（`Decimal` / `BigInt`），无任何 AI/LLM 依赖。
+- **双端自适应前端**：Vue 3 + TypeScript + Tailwind CSS v4 + Reka UI + Vite PWA，桌面端为高密度财务工作台，移动端为精简极速记账体验。
+- **产品边界**：不提供登录、权限、远端同步或应用内备份；备份由 NAS 或部署环境负责。
 
 ## 启动
 
-需要 Python 3.10+、uv，以及 Node.js 20.19+ 或 22.12+。
+需要 Python 3.10+（推荐 3.12）、uv，以及 Node.js 20.19+ 或 22.12+。
 
 ```bash
 cp .env.example .env
@@ -19,8 +18,8 @@ cp .env.example .env
 
 启动后访问：
 
-- 前端：<http://localhost:5173>
-- API：<http://localhost:8000>
+- 前端（开发模式，已代理 `/api` 与 `/health`）：<http://localhost:5173>
+- 后端与一体化静态托管（构建 `frontend/dist` 后）：<http://localhost:8000>
 - API 文档：<http://localhost:8000/docs>
 
 停止服务：
@@ -32,10 +31,12 @@ cp .env.example .env
 也可以分别启动：
 
 ```bash
-~/.local/bin/uv sync --dev
-~/.local/bin/uv run uvicorn backend.main:app --reload
-cd frontend && npm install && npm run dev
+uv sync --frozen --dev
+uv run uvicorn backend.main:app --reload
+cd frontend && npm ci && npm run dev
 ```
+
+首次启动且 `data/ledger/main.beancount` 不存在时，打开浏览器会自动进入 **3 步建账向导**（选择主币种 → 选择账户与分类 → 录入期初余额）。
 
 ## PWA 安装与更新
 
@@ -43,74 +44,80 @@ BeanMind 支持在手机或桌面浏览器中添加到主屏幕，并以独立�
 
 - 本机可使用 `localhost` 验证 Service Worker。
 - 手机或其他局域网设备访问时，部署环境必须提供 HTTPS，浏览器才会保证 Service Worker 和安装入口可用。
-- 直接通过 `http://<局域网地址>:8000` 访问时，BeanMind 仍可作为普通 Web 应用使用，但不承诺可以安装。
-- PWA 不缓存账户、流水、预算、报表等 API 响应，不支持离线查账、离线记账、后台同步或失败写请求自动重放。
-
-后端不可访问时，财务页面会显示现有网络错误和重试入口，不会把缓存数据当作当前财务结果。
+- PWA 不缓存 `/api` 与 `/health` 响应，不支持离线查账、离线记账、后台同步或失败写请求自动重放。
 
 ## 数据与恢复
 
-默认账本入口是 `data/ledger/main.beancount`，数据库是 `data/beanmind.db`。流水、预算执行和报表查询依赖 SQLite 投影；投影异常会进入 `DIRTY` 状态并拒绝返回可能错误的财务结果。
+默认账本入口是 `data/ledger/main.beancount`，数据库是 `data/beanmind.db`。流水、预算执行、报表与三大财务表均依赖 SQLite v5 投影；投影异常会进入 `DIRTY` 状态并拒绝返回可能错误的财务结果，但「账本健康与诊断」页仍保持可用。
 
-投影可通过以下接口从 Beancount 重建：
-
-```bash
-curl -X POST http://localhost:8000/api/transactions/projection/rebuild
-```
-
-迁移或性能测试应先使用真实账本副本或匿名化数据。SQLite 投影不得反向覆盖 Beancount。
-
-### 从 `main` 升级到 3.0.0
-
-升级前先停止服务，分别备份完整 `data/ledger/` 和停机后的 `data/beanmind.db`。3.0.0 只保留一个迁移入口，默认命令只读预览：
+投影可通过页面按钮或接口从 Beancount 全量重建：
 
 ```bash
-cp data/beanmind.db /外部备份目录/beanmind-before-v3.db
-uv run python scripts/migrate_v3.py data/beanmind.db \
-  --ledger data/ledger/main.beancount
+curl -X POST http://localhost:8000/api/v1/system/projection/rebuild
 ```
 
-核对预览中的账本交易/分录数、周期规则/执行数和待删除预算数后，明确放弃旧预算并执行：
+SQLite 投影不得反向覆盖 Beancount。
+
+### 从 4.x 离线升级到 5.0
+
+升级前必须先停止旧版服务，备份完整 `data/ledger/` 与停机后的 `data/beanmind.db`：
 
 ```bash
-uv run python scripts/migrate_v3.py data/beanmind.db \
-  --ledger data/ledger/main.beancount \
-  --apply \
-  --backup /外部备份目录/beanmind-before-v3.db \
-  --confirm-drop-budgets
+cp -a data/beanmind.db /外部备份目录/beanmind-v4.db
+cp -a data/ledger /外部备份目录/ledger-v4
 ```
 
-脚本会完整保留周期记账，删除旧预算和废弃元数据，并只从 Beancount 重建流水投影。备份与源数据库不是完全相同的停机副本、存在未 checkpoint 的非空 SQLite WAL、账本无法解析或周期执行存在孤儿关联时，迁移会拒绝开始。迁移后应确认报告中投影为 `READY`、流水数量一致、周期规则与执行数一致、月度预算为空；如需回退，先停止服务，再恢复已校验的 SQLite 外部备份，账本无需由 SQLite 回写。
+1. **只读预览（dry-run）**：
 
-## LLM 配置
-
-默认关闭。启用时在 `.env` 配置：
-
-```dotenv
-LLM_ENABLED=true
-LLM_BASE_URL=https://example.com/v1
-LLM_API_KEY=your-api-key
-LLM_MODEL=your-model
-LLM_TIMEOUT_SECONDS=300
+```bash
+uv run python scripts/migrate_v5.py \
+  --ledger /外部备份目录/ledger-v4/main.beancount \
+  --database /外部备份目录/beanmind-v4.db
 ```
 
-月度复盘模型请求默认超时 5 分钟。已有部署若显式设置了 `LLM_TIMEOUT_SECONDS`，会覆盖默认值；将其调整为 `300` 后重启服务生效；Docker 部署需重新创建容器以更新环境变量。
+若旧库包含早期 v3/v4 遗留的不可映射周期执行 ID，可显式追加 `--allow-unmatched-executions`（旧 ID 会归档到 `app_preferences` 保留审计与防重）。
 
-模型只生成月度总结和建议，金额、预算和趋势由确定性代码计算。模型失败不影响记账、查询和预算。
+2. **核对通过后写入新目录（apply）**：
+
+```bash
+uv run python scripts/migrate_v5.py \
+  --ledger /外部备份目录/ledger-v4/main.beancount \
+  --database /外部备份目录/beanmind-v4.db \
+  --output-dir /临时输出目录/v5 \
+  --apply
+```
+
+脚本会逐笔校验 128 位 `Decimal` 财务等价性、重建投影并核验 `state=READY` 与 `drift=0`，全部通过后才会原子发布到 `--output-dir`。
+
+3. **校验通过后清理旧数据（可选）**：
+
+```bash
+uv run python scripts/migrate_v5.py \
+  --ledger /外部备份目录/ledger-v4/main.beancount \
+  --database /外部备份目录/beanmind-v4.db \
+  --output-dir /临时输出目录/v5 \
+  --backup-dir /外部备份目录/v4-safety-backup \
+  --apply --remove-old
+```
+
+只有新目录发布并再次校验通过（v5 账本可加载、`schema_version=5`、`state=READY`、`migration-id-map.json` 一致）后，才会删除旧数据库（含 `-wal`/`-shm`/`-journal`）与旧账本源文件；旧账本目录中未被引用的其他文件会保留。指定 `--backup-dir` 时，删除前会复制旧数据并逐文件校验 SHA-256，备份目录必须不存在且位于旧账本目录和输出目录之外。
+
+`--remove-old` 必须与 `--apply` 同时使用，dry-run 永远不会删除旧数据。迁移、校验或备份失败时会保留旧数据；发布前失败不会产生新目录，修正后可直接重试，清理阶段失败会回滚已暂存的旧文件。
 
 ## 验证
 
 ```bash
 uv sync --frozen --dev
-bash run_tests.sh               # 后端 pytest（临时数据，关闭调度器与 LLM）
+bash run_tests.sh               # 后端 pytest（临时数据，关闭调度器）
 
 (cd frontend && npm ci)
 (cd frontend && npm run test:run)
 (cd frontend && npm run build)  # 含类型检查与 PWA 产物校验
 ```
 
-检查不隐式安装依赖；失败保留非零退出码。CI 运行上述命令，不依赖本地 `harness/`、`AGENTS.md` 与 `docs/`。自动检查不替代设计确认、真实设备验收、迁移备份确认或匿名真实数据性能验证。本地协作规则、设计文档与 Shell Harness 保持 Git 忽略策略。
+## Docker 部署
 
+详见 [DOCKER.md](DOCKER.md)。
 
 ## License
 

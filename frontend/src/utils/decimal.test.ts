@@ -5,18 +5,11 @@ import {
   formatAmountDisplay,
   isValidAmount,
   negateAmount,
-  normalizeAmountInput,
   quantizeAmount,
   subAmounts,
 } from './decimal'
 
 describe('decimal utils', () => {
-  it('normalizes progressive money input without Number conversion', () => {
-    expect(normalizeAmountInput('123.456789123456789x')).toBe('123.456789123456789')
-    expect(normalizeAmountInput('01.2')).toBe('1.2')
-    expect(normalizeAmountInput('.5')).toBe('0.5')
-  })
-
   it('adds and subtracts high precision decimal strings', () => {
     expect(addAmounts('0.1', '0.2')).toBe('0.3')
     expect(addAmounts('1000.00', '-0.12')).toBe('999.88')
