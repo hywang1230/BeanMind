@@ -652,7 +652,7 @@ onBeforeUnmount(() => {
                 @click="funding = acc.name"
               >{{ acc.alias }}</button>
             </div>
-            <div class="composer-grid-2">
+            <div class="composer-grid-2 composer-funding-row">
               <div class="field">
                 <span>{{ mode === 'income' ? '收款账户' : '付款账户' }}</span>
                 <AppleSelect v-model="funding" aria-label="资金账户" :placeholder="mode === 'income' ? '选择收款账户' : '选择付款账户'" :options="fundingOptions" :disabled="locked" />
@@ -727,7 +727,7 @@ onBeforeUnmount(() => {
                   <input v-model="targetAmount" type="text" inputmode="decimal" placeholder="实际到账金额" aria-label="转入金额" required />
                 </label>
                 <p v-if="rateText" class="fx-meta">隐含汇率：1 {{ targetCurrency }} ≈ {{ rateText }} {{ currency }}</p>
-                <div class="composer-grid-2">
+                <div class="composer-grid-2 composer-funding-row">
                   <label class="field">
                     <span>手续费另扣 ({{ currency }}，选填)</span>
                     <input v-model="feeAmount" type="text" inputmode="decimal" placeholder="0.00" aria-label="手续费金额" />
@@ -958,6 +958,13 @@ fieldset { display: grid; gap: 11px; min-width: 0; border: 0; margin: 0; padding
 }
 .composer-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
 .composer-grid-2.single { grid-template-columns: 1fr; }
+.composer-funding-row {
+  grid-template-columns: minmax(0, 1.45fr) minmax(136px, 1fr);
+  align-items: stretch;
+}
+.composer-funding-row > .field { grid-template-rows: auto 1fr; }
+.composer-funding-row :deep(.as-trigger),
+.composer-funding-row .date-field { height: 100%; }
 
 /* Transfer layout: amount + date primary row, account cards with subordinate currency controls */
 .transfer-primary { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(142px, 1fr); gap: 10px; align-items: stretch; min-width: 0; }
@@ -988,9 +995,6 @@ fieldset { display: grid; gap: 11px; min-width: 0; border: 0; margin: 0; padding
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .transfer-field { display: grid; gap: 5px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
-.transfer-account-card :deep(.as-value) { gap: 6px; }
-.transfer-account-card :deep(.as-primary) { flex: none; max-width: 58%; }
-.transfer-account-card :deep(.as-trigger-hint) { flex: 1 1 0; min-width: 0; }
 .transfer-currency-row {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 112px); align-items: center;
   gap: 8px; min-width: 0; padding-top: 9px; border-top: 1px solid var(--line);
@@ -1045,7 +1049,7 @@ fieldset { display: grid; gap: 11px; min-width: 0; border: 0; margin: 0; padding
     padding:8px 14px 0; gap: 6px;
   }
   .composer-scroll { margin: 0 -14px; padding: 2px 14px 12px; gap: 9px; }
-  .composer-grid-2 { grid-template-columns:1fr; }
+  .composer-grid-2, .composer-funding-row { grid-template-columns: 1fr; }
   .transfer-primary { grid-template-columns:1fr; }
   .transfer-accounts { grid-template-columns:1fr; }
   .transfer-date-card {

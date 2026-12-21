@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import accountsSrc from './AccountsPage.vue?raw'
+import appleSelectSrc from './AppleSelect.vue?raw'
 import composerSrc from './TransactionComposer.vue?raw'
 import currenciesSrc from './CurrenciesRatesPage.vue?raw'
 import reconcileSrc from './ReconcileWorkbenchPage.vue?raw'
@@ -55,5 +56,11 @@ describe('Mobile layout regression guards', () => {
     expect(transactionsSrc).toContain("{{ endDate || '结束日期' }}")
     expect(transactionsSrc).toMatch(/\.date-field\s*\{[^}]*position:\s*relative;/s)
     expect(transactionsSrc).toMatch(/\.compact-date\s*\{[^}]*position:\s*absolute;[^}]*opacity:\s*0;/s)
+  })
+
+  it('stacks AppleSelect primary label above hint and widens the funding account column', () => {
+    expect(appleSelectSrc).toMatch(/\.as-value\s*\{[^}]*flex-direction:\s*column;/s)
+    expect(composerSrc).toContain('class="composer-grid-2 composer-funding-row"')
+    expect(composerSrc).toMatch(/\.composer-funding-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1\.45fr\)/s)
   })
 })
