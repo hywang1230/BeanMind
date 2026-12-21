@@ -384,7 +384,7 @@ def test_committed_marker_recovers_if_sqlite_loses_wal_tail(writer, monkeypatch)
     with monkeypatch.context() as patch:
         patch.setattr(writer, "_publish", interrupt_publish)
         with pytest.raises(Unconfirmed):
-            append(writer, key)
+            append(writer, key, date(2027, 1, 5))
 
     # Simulate SQLite WAL tail loss: remove the uncommitted operation row so DB shows no pending op
     with writer.engine.begin() as db:
@@ -399,4 +399,122 @@ def test_committed_marker_recovers_if_sqlite_loses_wal_tail(writer, monkeypatch)
     assert not writer.stage.exists()
     assert writer.projection.check()["drift"] == 0
     assert load(writer.root).entries[-1].meta["bm_id"] == op["result_id"]
+    bean_check(writer.root)
+
+
+def test_single_file_atomic_commit_uses_only_two_fsyncs(writer, monkeypatch):
+    import os
+
+    writer.initialize(uuid4(), initial())
+    # First tx creates transactions/2026/12.bean (2 files: shard + main.beancount)
+    first = append(writer, uuid4(), DAY)
+    assert first["state"] == "COMPLETED"
+
+    client = TestClient(create_app(writer.root, writer.projection))
+    orig_fsync = os.fsync
+    calls = 0
+
+    def count_fsync(fd):
+        nonlocal calls
+        calls += 1
+        return orig_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", count_fsync)
+
+    # Subsequent POST to existing monthly shard -> exactly 2 fsyncs (tmp file + parent dir)
+    calls = 0
+    r_post = client.post(
+        "/api/v1/transactions",
+        headers={"X-Operation-Id": str(uuid4())},
+        json={
+            "day": DAY.isoformat(),
+            "tx_kind": "expense",
+            "debit": "Expenses:Food",
+            "credit": "Assets:Cash",
+            "amount": "18.80",
+            "currency": "CNY",
+            "narration": "二笔快存",
+        },
+    )
+    assert r_post.status_code == 200 and r_post.json()["state"] == "COMPLETED"
+    assert calls == 2
+    assert not writer.stage.exists()
+    tx_id = r_post.json()["result_id"]
+
+    # Same-month PUT -> exactly 2 fsyncs
+    etag = client.get(f"/api/v1/transactions/{tx_id}").json()["content_hash"]
+    calls = 0
+    r_put = client.put(
+        f"/api/v1/transactions/{tx_id}",
+        headers={"X-Operation-Id": str(uuid4()), "If-Match": f'"{etag}"'},
+        json={
+            "day": DAY.isoformat(),
+            "tx_kind": "expense",
+            "debit": "Expenses:Food",
+            "credit": "Assets:Cash",
+            "amount": "19.90",
+            "currency": "CNY",
+            "narration": "二笔改价",
+        },
+    )
+    assert r_put.status_code == 200 and r_put.json()["state"] == "COMPLETED"
+    assert calls == 2
+
+    # Same-month DELETE -> exactly 2 fsyncs
+    etag2 = client.get(f"/api/v1/transactions/{tx_id}").json()["content_hash"]
+    calls = 0
+    r_del = client.delete(
+        f"/api/v1/transactions/{tx_id}",
+        headers={"X-Operation-Id": str(uuid4()), "If-Match": f'"{etag2}"'},
+    )
+    assert r_del.status_code == 200 and r_del.json()["state"] == "COMPLETED"
+    assert calls == 2
+
+    # Ensure zero orphan .tmp files remain
+    assert list((writer.root / "transactions/2026").glob("*.tmp")) == []
+    assert writer.projection.check()["drift"] == 0
+    bean_check(writer.root)
+
+
+def test_single_file_crash_before_and_after_replace_recovery(writer, monkeypatch):
+    import os
+
+    writer.initialize(uuid4(), initial())
+    assert append(writer, uuid4(), DAY)["state"] == "COMPLETED"
+    shard = writer.root / month_path(DAY)
+    before_bytes = shard.read_bytes()
+
+    # Case A: crash right before os.replace (after FILES_COMMITTED) -> rolls back to FAILED cleanly
+    key_before = uuid4()
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", lambda *_a: (_ for _ in ()).throw(OSError("crash before replace")))
+        with pytest.raises(Unconfirmed):
+            append(writer, key_before, DAY)
+    assert writer.operation(key_before)["state"] == "FILES_COMMITTED"
+    assert shard.read_bytes() == before_bytes
+    writer.recover()
+    assert writer.operation(key_before)["state"] == "FAILED"
+    assert writer.projection.status()["state"] == "READY"
+    assert list(shard.parent.glob("*.tmp")) == []
+
+    # Case B: crash right after os.replace (before PROJECTION_PENDING) -> rolls forward to COMPLETED
+    key_after = uuid4()
+    orig_state = writer._state
+
+    def fail_projection_pending(op, phase):
+        if phase == "PROJECTION_PENDING":
+            raise OSError("crash after replace")
+        orig_state(op, phase)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "_state", fail_projection_pending)
+        with pytest.raises(Unconfirmed):
+            append(writer, key_after, DAY)
+    assert writer.operation(key_after)["state"] == "FILES_COMMITTED"
+    assert shard.read_bytes() != before_bytes
+    writer.recover()
+    op_after = writer.operation(key_after)
+    assert op_after["state"] == "COMPLETED"
+    assert writer.projection.check()["drift"] == 0
+    assert load(writer.root).entries[-1].meta["bm_id"] == op_after["result_id"]
     bean_check(writer.root)
