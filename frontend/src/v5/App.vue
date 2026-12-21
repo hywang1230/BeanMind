@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   ListOrdered,
   Menu,
+  Monitor,
   Moon,
   PieChart,
   Plus,
@@ -108,6 +109,16 @@ const activeMonthLabel = computed(() => {
 })
 const operatingCurrency = computed(() => currency.value || 'CNY')
 const operatingCurrencyName = computed(() => operatingCurrency.value === 'CNY' ? '人民币' : operatingCurrency.value)
+const themeIcon = computed(() =>
+  prefs.theme === 'system' ? Monitor : prefs.theme === 'dark' ? Moon : Sun,
+)
+const themeActionLabel = computed(() => {
+  if (prefs.theme === 'system') {
+    return `主题：跟随系统（当前${prefs.dark ? '深色' : '浅色'}），点击切换为浅色模式`
+  }
+  if (prefs.theme === 'light') return '主题：浅色模式，点击切换为深色模式'
+  return '主题：深色模式，点击切换为跟随系统'
+})
 
 function shiftMonth(delta: number) {
   const [y, m] = activeMonth.value.split('-').map(Number)
@@ -289,8 +300,8 @@ onBeforeUnmount(() => {
           <button class="icon-action" :aria-label="prefs.hidden ? '显示金额' : '隐藏金额'" @click="prefs.hidden = !prefs.hidden">
             <component :is="prefs.hidden ? EyeOff : Eye" :size="18" />
           </button>
-          <button class="icon-action" :aria-label="prefs.dark ? '浅色模式' : '深色模式'" @click="prefs.dark = !prefs.dark">
-            <component :is="prefs.dark ? Sun : Moon" :size="18" />
+          <button class="icon-action" :aria-label="themeActionLabel" :title="themeActionLabel" @click="prefs.cycleTheme()">
+            <component :is="themeIcon" :size="18" />
           </button>
         </div>
       </header>
@@ -371,8 +382,8 @@ onBeforeUnmount(() => {
             <button class="icon-action" :aria-label="prefs.hidden ? '显示金额' : '隐藏金额'" @click="prefs.hidden = !prefs.hidden">
               <component :is="prefs.hidden ? EyeOff : Eye" :size="18" />
             </button>
-            <button class="icon-action" :aria-label="prefs.dark ? '浅色模式' : '深色模式'" @click="prefs.dark = !prefs.dark">
-              <component :is="prefs.dark ? Sun : Moon" :size="18" />
+            <button class="icon-action" :aria-label="themeActionLabel" :title="themeActionLabel" @click="prefs.cycleTheme()">
+              <component :is="themeIcon" :size="18" />
             </button>
             <button class="primary top-record" :disabled="locked" @click="openComposer(null)">
               <Plus :size="16" />记一笔
