@@ -32,13 +32,18 @@ def _snapshot(db):
     return meta["projection_version"], meta["operating_currency"]
 
 
-def list_accounts(projection: Projection, day: date):
+def list_accounts(projection: Projection, day: date, *, include_balances: bool = True):
     as_of = day.isoformat()
     with projection.engine.connect() as db:
         version, currency = _snapshot(db)
-        precisions = {
-            c: int(p) for c, p in db.exec_driver_sql("SELECT code,precision FROM proj_commodities").all()
-        }
+        precisions = (
+            {
+                c: int(p)
+                for c, p in db.exec_driver_sql("SELECT code,precision FROM proj_commodities").all()
+            }
+            if include_balances
+            else {}
+        )
         accounts = {}
         for row in db.exec_driver_sql(
             """SELECT name,alias,kind,root_type,open_date,close_date,sort_order,currencies_json,
@@ -63,20 +68,21 @@ def list_accounts(projection: Projection, day: date):
                 due_day=row["due_day"],
                 last_reconciled_date=None,
             )
-        for name, code, total in db.exec_driver_sql(
-            """SELECT p.account,p.currency,_DecimalSum(p.amount_dec)
-               FROM proj_postings p JOIN proj_transactions t ON t.id=p.transaction_id
-               WHERE t.tx_date<=? GROUP BY p.account,p.currency""",
-            (as_of,),
-        ):
-            accounts[name]["balances"][code] = quantize_text(
-                Decimal(total), precisions.get(code, 2)
-            )
-        for name, latest_assert in db.exec_driver_sql(
-            "SELECT account, MAX(assert_date) FROM proj_assertions GROUP BY account"
-        ):
-            if name in accounts:
-                accounts[name]["last_reconciled_date"] = latest_assert
+        if include_balances:
+            for name, code, total in db.exec_driver_sql(
+                """SELECT p.account,p.currency,_DecimalSum(p.amount_dec)
+                   FROM proj_postings p JOIN proj_transactions t ON t.id=p.transaction_id
+                   WHERE t.tx_date<=? GROUP BY p.account,p.currency""",
+                (as_of,),
+            ):
+                accounts[name]["balances"][code] = quantize_text(
+                    Decimal(total), precisions.get(code, 2)
+                )
+            for name, latest_assert in db.exec_driver_sql(
+                "SELECT account, MAX(assert_date) FROM proj_assertions GROUP BY account"
+            ):
+                if name in accounts:
+                    accounts[name]["last_reconciled_date"] = latest_assert
 
     # Sort by every ancestor, including virtual parents without their own open.
     def tree_key(name):

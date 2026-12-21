@@ -65,3 +65,26 @@ def test_existing_empty_skeleton_can_skip_balance(setup):
     assert post(client, [dict(key="bank", alias="储蓄卡")]).status_code == 200
     assert client.get("/api/v1/system/bootstrap-status").json()["transaction_count"] == 0
     bean_check(root)
+
+
+def test_bootstrap_status_fast_path_and_tamper_fallback(setup, monkeypatch):
+    import backend.api.v5 as api_v5
+
+    client, root = setup
+    assert post(client, [dict(key="bank", alias="工资卡", balance="100.00")]).status_code == 200
+
+    # READY projection + matching disk stat -> served without full Beancount load()
+    with monkeypatch.context() as patch:
+        patch.setattr(api_v5, "load", lambda *_a, **_kw: pytest.fail("should use projection fast path"))
+        resp = client.get("/api/v1/system/bootstrap-status")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["state"] == "active"
+        assert body["operating_currency"] == "USD"
+        assert body["account_count"] >= 2
+        assert body["transaction_count"] == 1
+
+    # Tampering with ledger on disk triggers fallback to full load() and fail-closed 409
+    (root / "meta/accounts.bean").write_text("bad syntax !!!\n", encoding="utf-8")
+    bad = client.get("/api/v1/system/bootstrap-status")
+    assert bad.status_code == 409 and bad.json() == {"code": "LEDGER_INVALID"}

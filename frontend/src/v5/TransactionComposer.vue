@@ -32,6 +32,7 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
   saved: [resultId: string | null]
   templateSaved: []
+  templateUsed: []
   lock: [locked: boolean]
 }>()
 
@@ -170,7 +171,7 @@ async function loadAccountsForDay(targetDay: string) {
   const id = ++reqSeq
   loadError.value = false
   try {
-    const res = await fetch(`/api/v1/accounts?day=${encodeURIComponent(targetDay)}`, { cache: 'no-store' })
+    const res = await fetch(`/api/v1/accounts?day=${encodeURIComponent(targetDay)}&include_balances=false`, { cache: 'no-store' })
     if (!res.ok) throw new Error()
     const data: AccountList = await res.json()
     if (id !== reqSeq) return
@@ -321,8 +322,10 @@ watch(() => props.open, async isOpen => {
 watch(phase, state => {
   if (state !== 'completed') return
   const id = resultId.value
+  const usedTpl = !!activeTemplateId.value
   reset()
   emit('saved', id)
+  if (usedTpl) emit('templateUsed')
   emit('update:open', false)
 })
 

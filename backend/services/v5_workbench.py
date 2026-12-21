@@ -141,7 +141,7 @@ def patch_transaction_flag(
                     return prior
                 raise WriteConflict("Operation ID already used")
             row = db.exec_driver_sql(
-                """SELECT id,flag,source_file,source_lineno,source_endline,content_hash
+                """SELECT id,tx_date,flag,source_file,source_lineno,source_endline,content_hash
                    FROM proj_transactions WHERE id=?""",
                 (tx_id,),
             ).mappings().first()
@@ -151,6 +151,12 @@ def patch_transaction_flag(
                 raise ComplexTransactionReadonly("Pad entry flag cannot be changed")
             if etag and row["content_hash"] != etag:
                 raise OptimisticLockConflict("Transaction modified concurrently")
+            old_accounts = {
+                r[0]
+                for r in db.exec_driver_sql(
+                    "SELECT account FROM proj_postings WHERE transaction_id=?", (tx_id,)
+                ).all()
+            }
             expected = {
                 path: (mtime, size, digest)
                 for path, mtime, size, digest in db.exec_driver_sql(
@@ -169,7 +175,17 @@ def patch_transaction_flag(
         updated_block = _rewrite_block_flag(lines[start - 1 : end], new_flag)
         new_text = "".join(lines[: start - 1] + updated_block + lines[end:])
         try:
-            return writer.replace(operation_id, "tx_flag", {src_file: new_text}, expected, tx_id)
+            return writer.replace(
+                operation_id,
+                "tx_flag",
+                {src_file: new_text},
+                expected,
+                tx_id,
+                local_check={
+                    "affected_accounts": old_accounts,
+                    "min_day": row["tx_date"],
+                },
+            )
         except RebuildFailed as exc:
             raise Unconfirmed(str(operation_id)) from exc
 
@@ -211,7 +227,7 @@ def batch_update_transactions(
                 raise WriteConflict("Operation ID already used")
             ph = ",".join("?" for _ in clean_ids)
             rows = db.exec_driver_sql(
-                f"""SELECT id,is_complex,source_file,source_lineno,source_endline,content_hash
+                f"""SELECT id,tx_date,is_complex,source_file,source_lineno,source_endline,content_hash
                     FROM proj_transactions WHERE id IN ({ph})""",
                 tuple(clean_ids),
             ).mappings().all()
@@ -219,12 +235,21 @@ def batch_update_transactions(
                 raise TransactionNotFound("One or more transactions not found")
             if any(r["is_complex"] or r["id"].startswith("pad:") for r in rows):
                 raise ComplexTransactionReadonly("Complex transaction in batch selection")
+            affected_accounts = {
+                r[0]
+                for r in db.exec_driver_sql(
+                    f"SELECT DISTINCT account FROM proj_postings WHERE transaction_id IN ({ph})",
+                    tuple(clean_ids),
+                ).all()
+            }
             if action == "replace_category":
                 exists = db.exec_driver_sql(
                     "SELECT 1 FROM proj_accounts WHERE name=?", (to_account,)
                 ).first()
                 if not exists:
                     raise ValueError("Target category does not exist")
+                affected_accounts.add(to_account)
+            min_day = min(r["tx_date"] for r in rows)
             expected = {
                 path: (mtime, size, digest)
                 for path, mtime, size, digest in db.exec_driver_sql(
@@ -258,7 +283,14 @@ def batch_update_transactions(
             changes[src_file] = "".join(lines)
 
         try:
-            return writer.replace(operation_id, "tx_batch", changes, expected, f"batch:{len(clean_ids)}")
+            return writer.replace(
+                operation_id,
+                "tx_batch",
+                changes,
+                expected,
+                f"batch:{len(clean_ids)}",
+                local_check={"affected_accounts": affected_accounts, "min_day": min_day},
+            )
         except RebuildFailed as exc:
             raise Unconfirmed(str(operation_id)) from exc
 

@@ -67,9 +67,13 @@ def register_accounts(app: FastAPI, writer: LedgerTransactionCoordinator):
     from backend.api.v5 import Operation
 
     @app.get("/api/v1/accounts", response_model=Accounts)
-    def accounts(day: Day | None = None):
+    def accounts(day: Day | None = None, include_balances: bool = True):
         try:
-            return list_accounts(writer.projection, day or date.today())
+            return list_accounts(
+                writer.projection,
+                day or date.today(),
+                include_balances=include_balances,
+            )
         except ProjectionDirty:
             return JSONResponse({"code": "PROJECTION_DIRTY"}, status_code=503)
 

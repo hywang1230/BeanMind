@@ -59,9 +59,12 @@ const summary = ref<Summary>()
 const budgetStrip = ref<BudgetStrip | null>(null)
 const trendSeries = ref<TrendSeries[]>([])
 const dailyDays = ref<DailyPoint[]>([])
-const pendingRecurringCount = ref(0)
-const openReimbCount = ref(0)
-const openReimbTotals = ref<Record<string, string>>({})
+const localPendingRecurringCount = ref(0)
+const localOpenReimbCount = ref(0)
+const localOpenReimbTotals = ref<Record<string, string>>({})
+const pendingRecurringCount = computed(() => shell ? shell.pendingRecCount.value : localPendingRecurringCount.value)
+const openReimbCount = computed(() => shell ? shell.openReimbCount.value : localOpenReimbCount.value)
+const openReimbTotals = computed(() => shell ? shell.openReimbTotals.value : localOpenReimbTotals.value)
 const recent = ref<TransactionView[]>([])
 const activeTxId = ref<string | null>(null)
 const error = ref(false)
@@ -201,18 +204,20 @@ async function refresh() {
       .then(r => (r.ok ? r.json() : null))
       .then(data => { if (id === reqId) budgetStrip.value = data?.total_amount ? data : null })
       .catch(() => {})
-    fetch('/api/v1/recurring/runs?status=pending_confirm', { cache: 'no-store' })
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => { if (id === reqId) pendingRecurringCount.value = data?.runs?.length ?? 0 })
-      .catch(() => {})
-    fetch('/api/v1/reimbursements', { cache: 'no-store' })
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => {
-        if (id !== reqId || !data) return
-        openReimbCount.value = (data.items ?? []).filter((i: { status: string }) => i.status !== 'settled').length
-        openReimbTotals.value = data.open_totals ?? {}
-      })
-      .catch(() => {})
+    if (!shell) {
+      fetch('/api/v1/recurring/runs?status=pending_confirm', { cache: 'no-store' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => { if (id === reqId) localPendingRecurringCount.value = data?.runs?.length ?? 0 })
+        .catch(() => {})
+      fetch('/api/v1/reimbursements', { cache: 'no-store' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          if (id !== reqId || !data) return
+          localOpenReimbCount.value = (data.items ?? []).filter((i: { status: string }) => i.status !== 'settled').length
+          localOpenReimbTotals.value = data.open_totals ?? {}
+        })
+        .catch(() => {})
+    }
     fetch(`/api/v1/reports/trend?end_month=${ym}&months=6`, { cache: 'no-store' })
       .then(r => (r.ok ? r.json() : null))
       .then(data => { if (id === reqId && data?.series) trendSeries.value = data.series })

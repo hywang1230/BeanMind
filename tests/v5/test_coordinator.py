@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.api.v5 import create_app
 from backend.ledger.coordinator import LedgerTransactionCoordinator, Unconfirmed, WriteConflict
-from backend.ledger.format import skeleton, ACCOUNTS, month_path
+from backend.ledger.format import skeleton, ACCOUNTS, MAIN, main_text, month_path
 from backend.ledger.loader_adapter import InvalidLedger, load
 from backend.persistence.database import open_database
 from backend.persistence.projection import Projection, fingerprints
@@ -168,3 +168,235 @@ def test_never_remove_unrelated_directory(writer):
     with pytest.raises(WriteConflict):
         writer.recover()
     assert (writer.stage / "keep").read_text() == "unrelated"
+
+
+def test_historical_pad_and_unrelated_cost_do_not_block_l1_fast_path(writer, monkeypatch):
+    files = skeleton(date(2025, 1, 1), "CNY", 2)
+    files["meta/commodities.bean"] += "2000-01-01 commodity USD\n  precision: 2\n"
+    files[ACCOUNTS] = (
+        "2025-01-01 open Assets:Cash CNY\n"
+        "2025-01-01 open Assets:Stock USD\n"
+        "2025-01-01 open Expenses:Food CNY\n"
+        "2025-01-01 open Equity:Opening\n"
+    )
+    files["assertions/2025.bean"] = (
+        "2025-06-01 pad Assets:Cash Equity:Opening\n"
+        "2025-06-02 balance Assets:Cash 100.00 CNY\n"
+    )
+    files[month_path(date(2025, 7, 1))] = (
+        '2025-07-01 * "买入"\n'
+        '  bm_id: "lot-1"\n'
+        "  Assets:Stock 2 USD {7.00 CNY}\n"
+        "  Assets:Cash -14.00 CNY\n"
+    )
+    files[MAIN] = main_text("CNY", set(files) - {MAIN})
+    writer.initialize(uuid4(), files)
+
+    def snapshot_rows():
+        with writer.engine.connect() as db:
+            txs = db.exec_driver_sql("SELECT * FROM proj_transactions ORDER BY id").all()
+            postings = db.exec_driver_sql(
+                "SELECT transaction_id,seq,account,amount_dec,currency,cost_dec,price_dec,total_price_dec,price_currency "
+                "FROM proj_postings ORDER BY transaction_id,seq"
+            ).all()
+            return txs, postings
+
+    # 1. Ordinary transaction after historical pad & unrelated to cost-lot account -> L1 append
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.projection, "rebuild", lambda *a, **kw: pytest.fail("should use L1 append"))
+        res = append(writer, uuid4(), DAY)
+        assert res["state"] == "COMPLETED"
+    l1_rows = snapshot_rows()
+    writer.projection.rebuild()
+    assert snapshot_rows() == l1_rows
+
+    # 2. Backdated transaction BEFORE historical pad -> must fall back to full rebuild
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.projection, "append", lambda *a, **kw: pytest.fail("must not use L1 before pad"))
+        res_back = append(writer, uuid4(), date(2025, 5, 1))
+        assert res_back["state"] == "COMPLETED"
+
+    # 3. Transaction touching the cost-lot account -> must fall back to full rebuild
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.projection, "append", lambda *a, **kw: pytest.fail("must not use L1 on cost account"))
+        res_cost = writer.append_transaction(
+            uuid4(),
+            date(2026, 12, 20),
+            [
+                {"account": "Assets:Stock", "amount": Decimal("1"), "currency": "USD", "total_price": Decimal("7.20"), "price_currency": "CNY"},
+                {"account": "Assets:Cash", "amount": Decimal("-7.20"), "currency": "CNY"},
+            ],
+            "加仓",
+        )
+        assert res_cost["state"] == "COMPLETED"
+    assert writer.projection.check()["drift"] == 0
+    bean_check(writer.root)
+
+
+def test_cross_currency_and_split_use_l1_and_match_full_rebuild(writer, monkeypatch):
+    files = initial()
+    files["meta/commodities.bean"] += "2000-01-01 commodity USD\n  precision: 2\n"
+    files[ACCOUNTS] += "2026-01-01 open Assets:BankUSD USD\n2026-01-01 open Expenses:Fees CNY\n"
+    writer.initialize(uuid4(), files)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.projection, "rebuild", lambda *a, **kw: pytest.fail("should use L1 for @@ transfer"))
+        res = writer.append_transaction(
+            uuid4(),
+            DAY,
+            [
+                {"account": "Assets:BankUSD", "amount": Decimal("100.00"), "currency": "USD", "total_price": Decimal("720.00"), "price_currency": "CNY"},
+                {"account": "Expenses:Fees", "amount": Decimal("15.00"), "currency": "CNY"},
+                {"account": "Assets:Cash", "amount": Decimal("-735.00"), "currency": "CNY"},
+            ],
+            "跨境汇款",
+            tx_kind="transfer",
+        )
+        assert res["state"] == "COMPLETED"
+
+    with writer.engine.connect() as db:
+        l1_postings = db.exec_driver_sql(
+            "SELECT transaction_id,seq,account,amount_dec,currency,price_dec,total_price_dec,price_currency "
+            "FROM proj_postings ORDER BY transaction_id,seq"
+        ).all()
+    assert any(row[6] == "720" and row[7] == "CNY" for row in l1_postings)
+
+    writer.projection.rebuild()
+    with writer.engine.connect() as db:
+        full_postings = db.exec_driver_sql(
+            "SELECT transaction_id,seq,account,amount_dec,currency,price_dec,total_price_dec,price_currency "
+            "FROM proj_postings ORDER BY transaction_id,seq"
+        ).all()
+    assert full_postings == l1_postings
+    assert writer.projection.check()["drift"] == 0
+    bean_check(writer.root)
+
+
+def test_l2_shard_incremental_update_delete_flag_match_full_rebuild(writer, monkeypatch):
+    files = initial()
+    files["assertions/2025.bean"] = (
+        "2025-06-01 pad Assets:Cash Equity:Opening\n"
+        "2025-06-02 balance Assets:Cash 100.00 CNY\n"
+    )
+    files[ACCOUNTS] += "2025-01-01 open Equity:Opening\n"
+    files[ACCOUNTS] = files[ACCOUNTS].replace("2026-01-01", "2025-01-01")
+    files[MAIN] = main_text("CNY", set(files) - {MAIN})
+    writer.initialize(uuid4(), files)
+
+    client = TestClient(create_app(writer.root, writer.projection))
+    created = client.post(
+        "/api/v1/transactions",
+        headers={"X-Operation-Id": str(uuid4())},
+        json={
+            "day": "2026-12-19",
+            "tx_kind": "expense",
+            "debit": "Expenses:Food",
+            "credit": "Assets:Cash",
+            "amount": "25.00",
+            "currency": "CNY",
+            "narration": "午饭",
+        },
+    ).json()
+    tx_id = created["result_id"]
+
+    def snapshot_rows():
+        with writer.engine.connect() as db:
+            txs = db.exec_driver_sql("SELECT * FROM proj_transactions ORDER BY id").all()
+            postings = db.exec_driver_sql(
+                "SELECT transaction_id,seq,account,amount_dec,currency FROM proj_postings ORDER BY transaction_id,seq"
+            ).all()
+            return txs, postings
+
+    # PUT same-month update + PATCH flag + PUT cross-month move + DELETE should all use L2 shard incremental
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.projection, "rebuild", lambda *a, **kw: pytest.fail("should use L2 shard incremental"))
+
+        etag = client.get(f"/api/v1/transactions/{tx_id}").json()["content_hash"]
+        res_put = client.put(
+            f"/api/v1/transactions/{tx_id}",
+            headers={"X-Operation-Id": str(uuid4()), "If-Match": f'"{etag}"'},
+            json={
+                "day": "2026-12-19",
+                "tx_kind": "expense",
+                "debit": "Expenses:Food",
+                "credit": "Assets:Cash",
+                "amount": "30.50",
+                "currency": "CNY",
+                "narration": "午饭改价",
+            },
+        )
+        assert res_put.status_code == 200 and res_put.json()["state"] == "COMPLETED"
+
+        etag2 = client.get(f"/api/v1/transactions/{tx_id}").json()["content_hash"]
+        res_flag = client.patch(
+            f"/api/v1/transactions/{tx_id}/flag",
+            headers={"X-Operation-Id": str(uuid4()), "If-Match": f'"{etag2}"'},
+            json={"flag": "!"},
+        )
+        assert res_flag.status_code == 200 and res_flag.json()["state"] == "COMPLETED"
+
+        # Cross-month move (creates transactions/2027/01.bean and updates main.beancount)
+        etag3 = client.get(f"/api/v1/transactions/{tx_id}").json()["content_hash"]
+        res_move = client.put(
+            f"/api/v1/transactions/{tx_id}",
+            headers={"X-Operation-Id": str(uuid4()), "If-Match": f'"{etag3}"'},
+            json={
+                "day": "2027-01-05",
+                "tx_kind": "expense",
+                "debit": "Expenses:Food",
+                "credit": "Assets:Cash",
+                "amount": "30.50",
+                "currency": "CNY",
+                "narration": "跨月移动",
+            },
+        )
+        assert res_move.status_code == 200 and res_move.json()["state"] == "COMPLETED"
+
+    moved_rows = snapshot_rows()
+    writer.projection.rebuild()
+    assert snapshot_rows() == moved_rows
+
+    # Delete the only transaction in 2027/01.bean via L2
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.projection, "rebuild", lambda *a, **kw: pytest.fail("should use L2 on delete"))
+        etag4 = client.get(f"/api/v1/transactions/{tx_id}").json()["content_hash"]
+        res_del = client.delete(
+            f"/api/v1/transactions/{tx_id}",
+            headers={"X-Operation-Id": str(uuid4()), "If-Match": f'"{etag4}"'},
+        )
+        assert res_del.status_code == 200 and res_del.json()["state"] == "COMPLETED"
+
+    deleted_rows = snapshot_rows()
+    writer.projection.rebuild()
+    assert snapshot_rows() == deleted_rows
+    assert client.get(f"/api/v1/transactions/{tx_id}").status_code == 404
+    assert writer.projection.check()["drift"] == 0
+    bean_check(writer.root)
+
+
+def test_committed_marker_recovers_if_sqlite_loses_wal_tail(writer, monkeypatch):
+    writer.initialize(uuid4(), initial())
+    key = uuid4()
+
+    def interrupt_publish(_manifest):
+        raise OSError("power loss after committed marker")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "_publish", interrupt_publish)
+        with pytest.raises(Unconfirmed):
+            append(writer, key)
+
+    # Simulate SQLite WAL tail loss: remove the uncommitted operation row so DB shows no pending op
+    with writer.engine.begin() as db:
+        db.exec_driver_sql("DELETE FROM app_write_operations WHERE operation_id=?", (str(key),))
+        db.exec_driver_sql("UPDATE proj_meta SET value='READY' WHERE key='state'")
+    assert (writer.stage / "committed").is_file()
+
+    # Recovery must roll forward using stage/committed + manifest.json
+    writer.recover()
+    op = writer.operation(key)
+    assert op is not None and op["state"] == "COMPLETED"
+    assert not writer.stage.exists()
+    assert writer.projection.check()["drift"] == 0
+    assert load(writer.root).entries[-1].meta["bm_id"] == op["result_id"]
+    bean_check(writer.root)

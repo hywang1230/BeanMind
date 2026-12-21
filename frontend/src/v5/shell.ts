@@ -8,6 +8,9 @@ export type ShellContext = {
   lastNotice: Ref<string>
   activeMonth: Ref<string>
   operatingCurrency: Ref<string>
+  openReimbCount: Ref<number>
+  openReimbTotals: Ref<Record<string, string>>
+  pendingRecCount: Ref<number>
   shiftMonth: (delta: number) => void
   openComposer: (preset?: TemplateRecord | null) => void
   openTemplateManager: () => void

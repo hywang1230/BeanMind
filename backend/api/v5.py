@@ -161,6 +161,10 @@ def create_app(
         try:
             if not root.is_symlink() and (not root.exists() or not any(root.iterdir())):
                 return BootstrapStatus(state="empty")
+            if projection is not None and not root.is_symlink():
+                fast_status = projection.fast_bootstrap_status()
+                if fast_status is not None:
+                    return BootstrapStatus(**fast_status)
             snapshot = load(root)
         except (InvalidLedger, OSError, UnicodeError):
             return JSONResponse({"code": "LEDGER_INVALID"}, status_code=409)

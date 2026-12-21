@@ -77,6 +77,14 @@ def test_dates_and_exact_native_balances(ledger):
     assert list(accounts) == ["Assets:Wallet", "Expenses:Food", "Expenses:Travel"]
     assert accounts["Assets:Wallet"]["balances"] == {"CNY": "-10.3", "JPY": "-500"}
     assert accounts["Expenses:Food"]["balances"] == {"CNY": "10.3", "JPY": "500"}
+    light = {
+        a["name"]: a
+        for a in client.get(URL, params={"day": str(DAY), "include_balances": "false"}).json()["accounts"]
+    }
+    assert list(light) == list(accounts)
+    assert light["Assets:Wallet"]["balances"] == {}
+    assert light["Assets:Wallet"]["active"] is True
+    assert light["Expenses:Travel"]["active"] is False
     assert by_name(client, "2026-12-18")["Assets:Wallet"]["balances"] == {"CNY": "-10.1"}
     assert not by_name(client, "2025-12-31")["Expenses:Food"]["active"]
     assert by_name(client, "2026-01-01")["Expenses:Travel"]["active"]

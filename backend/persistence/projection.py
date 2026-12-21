@@ -12,7 +12,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.ledger.format import MAIN
-from backend.ledger.loader_adapter import InvalidLedger, load, read_manifest
+from backend.ledger.loader_adapter import InvalidLedger, Snapshot, load, read_manifest
 from backend.ledger.total_price import SourcePrices, TotalPrice
 from .database import decimal_text, scaled
 
@@ -65,9 +65,10 @@ def _kind(entry):
     return "transfer"
 
 
-def fingerprint(root: Path, name: str):
+def fingerprint(root: Path, name: str, *, resolved_root: Path | None = None):
+    resolved = resolved_root if resolved_root is not None else root.resolve()
     path = root / name
-    if path.resolve() != root.resolve() / name or not path.is_file():
+    if path.resolve() != resolved / name or not path.is_file():
         raise InvalidLedger("Missing or redirected file")
     stat = path.stat()
     return (stat.st_mtime_ns, stat.st_size, sha256(path.read_bytes()).hexdigest())
@@ -75,7 +76,31 @@ def fingerprint(root: Path, name: str):
 
 def fingerprints(root: Path):
     _, paths = read_manifest(root)
-    return {name: fingerprint(root, name) for name in (MAIN, *paths)}
+    resolved = root.resolve()
+    return {name: fingerprint(root, name, resolved_root=resolved) for name in (MAIN, *paths)}
+
+
+def stat_matches(root: Path, expected: dict[str, tuple[int, int, str]]) -> bool:
+    """Fast O(N) stat-only precheck before deciding whether full sha256 rescan is needed."""
+    if root.is_symlink() or not root.is_dir():
+        return False
+    try:
+        _, paths = read_manifest(root)
+    except (InvalidLedger, OSError, UnicodeError):
+        return False
+    names = (MAIN, *paths)
+    if set(names) != set(expected):
+        return False
+    resolved = root.resolve()
+    for name in names:
+        path = root / name
+        if path.is_symlink() or path.resolve() != resolved / name or not path.is_file():
+            return False
+        stat = path.stat()
+        old_mtime, old_size, _ = expected[name]
+        if stat.st_mtime_ns != old_mtime or stat.st_size != old_size:
+            return False
+    return True
 
 
 def _set(db, key, value):
@@ -277,11 +302,46 @@ class Projection:
                 operating_currency=meta.get("operating_currency"),
             )
 
+    def fast_bootstrap_status(self) -> dict | None:
+        """Serve bootstrap-status from READY projection when disk stat matches proj_files."""
+        with self.lock:
+            with self.engine.connect() as db:
+                meta = dict(db.exec_driver_sql("SELECT key,value FROM proj_meta").all())
+                if meta.get("state") != "READY" or not meta.get("operating_currency"):
+                    return None
+                saved = {
+                    r[0]: tuple(r[1:])
+                    for r in db.exec_driver_sql(
+                        "SELECT rel_path,mtime_ns,size_bytes,sha256 FROM proj_files"
+                    )
+                }
+                if not saved or not stat_matches(self.root, saved):
+                    return None
+                try:
+                    currency, paths = read_manifest(self.root)
+                except (InvalidLedger, OSError, UnicodeError):
+                    return None
+                if currency != meta["operating_currency"]:
+                    return None
+                accounts = int(
+                    db.exec_driver_sql("SELECT COUNT(*) FROM proj_accounts").scalar() or 0
+                )
+                transactions = int(
+                    db.exec_driver_sql("SELECT COUNT(*) FROM proj_transactions").scalar() or 0
+                )
+                return {
+                    "state": "active" if accounts or transactions else "initialized",
+                    "operating_currency": currency,
+                    "files": (MAIN, *paths),
+                    "account_count": accounts,
+                    "transaction_count": transactions,
+                }
+
     def dirty(self):
         with self.engine.begin() as db:
             _set(db, "state", "DIRTY")
 
-    def check(self):
+    def check(self, current: dict | None = None):
         with self.lock:
             with self.engine.connect() as db:
                 saved = {
@@ -291,25 +351,43 @@ class Projection:
                     )
                 }
             try:
-                current = fingerprints(self.root)
-                drift = sum(current.get(k) != saved.get(k) for k in current.keys() | saved.keys())
+                actual = current if current is not None else fingerprints(self.root)
+                drift = sum(actual.get(k) != saved.get(k) for k in actual.keys() | saved.keys())
             except (OSError, ValueError):
                 drift = 1
             if drift:
                 self.dirty()
             return {**self.status(), "drift": drift}
 
-    def rebuild(self):
+    def rebuild(
+        self,
+        *,
+        snapshot: Snapshot | None = None,
+        file_fingerprints: dict | None = None,
+        mark_dirty: bool = True,
+    ):
         try:
-            return self._rebuild()
+            return self._rebuild(
+                snapshot=snapshot,
+                file_fingerprints=file_fingerprints,
+                mark_dirty=mark_dirty,
+            )
         except (ValueError, OSError, SQLAlchemyError, ArithmeticError, TypeError) as exc:
             raise RebuildFailed("Projection rebuild failed") from exc
 
-    def _rebuild(self):
+    def _rebuild(
+        self,
+        *,
+        snapshot: Snapshot | None = None,
+        file_fingerprints: dict | None = None,
+        mark_dirty: bool = True,
+    ):
         with self.lock:
-            self.dirty()
-            before = fingerprints(self.root)
-            snapshot = load(self.root)
+            if mark_dirty:
+                self.dirty()
+            precomputed = snapshot is not None
+            before = file_fingerprints if file_fingerprints is not None else fingerprints(self.root)
+            loaded = snapshot if snapshot is not None else load(self.root)
             with self.engine.begin() as db:
                 for table in (
                     "transactions",
@@ -321,19 +399,19 @@ class Projection:
                 ):
                     db.exec_driver_sql(f"DELETE FROM proj_{table}")
                 rows = Rows(db, self.root)
-                for entry in snapshot.entries:
+                for entry in loaded.entries:
                     rows.add(entry)
                     if len(rows.batches["transactions"]) >= 1000:
                         rows.flush(db)
                 rows.flush(db)
-                if fingerprints(self.root) != before:
+                if not precomputed and fingerprints(self.root) != before:
                     raise InvalidLedger("Source changed during rebuild")
                 now = _now()
                 db.exec_driver_sql(
                     "INSERT INTO proj_files VALUES (?,?,?,?,?)",
                     [(k, *v, now) for k, v in before.items()],
                 )
-                _set(db, "operating_currency", snapshot.currency)
+                _set(db, "operating_currency", loaded.currency)
                 _set(db, "last_rebuilt_at", now)
                 db.exec_driver_sql(
                     "UPDATE proj_meta SET value=value+1 WHERE key='projection_version'"
@@ -341,16 +419,71 @@ class Projection:
                 _set(db, "state", "READY")
             return self.status()
 
-    def append(self, candidate: Path, entry, changed: list[str]):
+    def append(
+        self,
+        candidate: Path,
+        entry,
+        changed: list[str],
+        file_fingerprints: dict | None = None,
+    ):
         """The coordinator only calls this for a validated, append-only L1 change."""
         with self.lock, self.engine.begin() as db:
             rows = Rows(db, candidate)
             rows.add(entry)
             rows.flush(db)
+            now = _now()
+            resolved = self.root.resolve()
             for name in changed:
+                fp = (
+                    file_fingerprints[name]
+                    if file_fingerprints is not None and name in file_fingerprints
+                    else fingerprint(self.root, name, resolved_root=resolved)
+                )
                 db.exec_driver_sql(
                     "INSERT OR REPLACE INTO proj_files VALUES (?,?,?,?,?)",
-                    (name, *fingerprint(self.root, name), _now()),
+                    (name, *fp, now),
+                )
+            db.exec_driver_sql("UPDATE proj_meta SET value=value+1 WHERE key='projection_version'")
+            _set(db, "state", "READY")
+
+    def apply_shard_changes(
+        self,
+        snapshot: Snapshot,
+        changed: list[str],
+        *,
+        file_fingerprints: dict | None = None,
+    ):
+        """Incrementally replace only changed transaction shards in the SQLite projection."""
+        tx_shards = {name for name in changed if name != MAIN}
+        if not tx_shards or not all(name.startswith("transactions/") for name in tx_shards):
+            raise ValueError("Shard incremental projection only supports transaction shards")
+        resolved = self.root.resolve()
+        with self.lock, self.engine.begin() as db:
+            placeholders = ",".join("?" for _ in tx_shards)
+            db.exec_driver_sql(
+                f"DELETE FROM proj_transactions WHERE source_file IN ({placeholders})",
+                tuple(sorted(tx_shards)),
+            )
+            rows = Rows(db, self.root)
+            for entry in snapshot.entries:
+                if not isinstance(entry, data.Transaction):
+                    continue
+                rel = str(Path(entry.meta["filename"]).relative_to(resolved))
+                if rel in tx_shards:
+                    rows.add(entry)
+                    if len(rows.batches["transactions"]) >= 1000:
+                        rows.flush(db)
+            rows.flush(db)
+            now = _now()
+            for name in changed:
+                fp = (
+                    file_fingerprints[name]
+                    if file_fingerprints is not None and name in file_fingerprints
+                    else fingerprint(self.root, name, resolved_root=resolved)
+                )
+                db.exec_driver_sql(
+                    "INSERT OR REPLACE INTO proj_files VALUES (?,?,?,?,?)",
+                    (name, *fp, now),
                 )
             db.exec_driver_sql("UPDATE proj_meta SET value=value+1 WHERE key='projection_version'")
             _set(db, "state", "READY")

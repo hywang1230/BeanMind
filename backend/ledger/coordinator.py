@@ -8,13 +8,20 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
 from uuid import UUID
 
 from beancount.core import data, flags
 
-from backend.persistence.projection import Projection, fingerprints
+from backend.persistence.projection import Projection, fingerprint, fingerprints, stat_matches
 from .format import ACCOUNTS, COMMODITIES, MAIN, is_valid_account, main_text, month_path, uuid7
-from .loader_adapter import InvalidLedger, load, read_manifest
+from .loader_adapter import (
+    InvalidLedger,
+    load_overlay,
+    read_manifest,
+    remap_entry_root,
+    remap_snapshot,
+)
 
 
 class WriteConflict(RuntimeError):
@@ -33,13 +40,29 @@ def _sync(directory):
         os.close(fd)
 
 
-def _write(path, content):
+def _write(path, content, *, sync_parent: bool = True):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as stream:
         stream.write(content)
         stream.flush()
         os.fsync(stream.fileno())
-    _sync(path.parent)
+    if sync_parent:
+        _sync(path.parent)
+
+
+def _sync_dirs(directories):
+    seen = set()
+    ordered = sorted(
+        (d for d in directories if d.is_dir()),
+        key=lambda p: len(p.parts),
+        reverse=True,
+    )
+    for directory in ordered:
+        resolved = directory.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        _sync(directory)
 
 
 def _hash(path):
@@ -93,12 +116,15 @@ class LedgerTransactionCoordinator:
             )
 
     def _publish(self, manifest):
+        dirs_to_sync = []
+        root_resolved = self.root.resolve()
+        stage_cand_resolved = (self.stage / "candidate").resolve()
         for name, (old, new) in manifest["changes"].items():
             dest = self.root / name
             source = self.stage / "candidate" / name
             if (
-                dest.resolve() != self.root.resolve() / name
-                or source.resolve() != self.stage.resolve() / "candidate" / name
+                dest.resolve() != root_resolved / name
+                or source.resolve() != stage_cand_resolved / name
             ):
                 raise WriteConflict("Redirected file")
             current = _hash(dest)
@@ -106,12 +132,22 @@ class LedgerTransactionCoordinator:
                 continue
             if current != old or _hash(source) != new:
                 raise WriteConflict("Conflicting external change")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(source, dest)
-            for directory in dest.parents:
-                _sync(directory)
-                if directory == self.root.parent:
+            missing_parents = []
+            cur = dest.parent
+            while not cur.exists():
+                missing_parents.append(cur)
+                if cur == self.root.parent:
                     break
+                cur = cur.parent
+            if missing_parents:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dirs_to_sync.extend(missing_parents)
+                dirs_to_sync.append(cur)
+            else:
+                dirs_to_sync.append(dest.parent)
+            os.replace(source, dest)
+        if dirs_to_sync:
+            _sync_dirs(dirs_to_sync)
         self._state(manifest["id"], "PROJECTION_PENDING")
 
     def recover(self):
@@ -123,6 +159,28 @@ class LedgerTransactionCoordinator:
             shutil.rmtree(self.stage)
             _sync(self.root.parent)
 
+    def _roll_forward_manifest(self, key: str, state: str):
+        manifest_path = self.stage / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        if manifest["id"] != key:
+            raise WriteConflict("Unexpected manifest")
+        main_text(
+            manifest["currency"],
+            {ACCOUNTS, COMMODITIES} | (set(manifest["changes"]) - {MAIN}),
+        )
+        if state == "FILES_COMMITTED":
+            self._publish(manifest)
+        if any(
+            (self.root / name).resolve() != self.root.resolve() / name
+            or _hash(self.root / name) != new
+            for name, (_, new) in manifest["changes"].items()
+        ):
+            raise WriteConflict("Published snapshot differs from manifest")
+        if state != "PROJECTION_READY" or self.projection.check()["state"] != "READY":
+            self.projection.rebuild()
+            self._state(key, "PROJECTION_READY")
+        self._state(key, "COMPLETED")
+
     def _recover(self):
         with self.engine.connect() as db:
             pending = db.exec_driver_sql(
@@ -133,6 +191,29 @@ class LedgerTransactionCoordinator:
                 marker = self.stage / "owner"
                 if not marker.is_file() or marker.read_text() != "BeanMind v5":
                     raise WriteConflict("Unrecognized staging directory")
+                committed = self.stage / "committed"
+                manifest_path = self.stage / "manifest.json"
+                if committed.is_file() and manifest_path.is_file():
+                    manifest = json.loads(manifest_path.read_text())
+                    key = manifest["id"]
+                    existing = self.operation(key)
+                    if not existing or existing["state"] != "COMPLETED":
+                        now = _now()
+                        with self.engine.begin() as db:
+                            db.exec_driver_sql("UPDATE proj_meta SET value='DIRTY' WHERE key='state'")
+                            db.exec_driver_sql(
+                                """INSERT OR REPLACE INTO app_write_operations
+                                   (operation_id,op_type,state,result_id,error_code,created_at,updated_at)
+                                   VALUES (?,?,'FILES_COMMITTED',?,NULL,?,?)""",
+                                (
+                                    key,
+                                    manifest.get("op_type", "recovered"),
+                                    manifest.get("result_id"),
+                                    now,
+                                    now,
+                                ),
+                            )
+                        self._roll_forward_manifest(key, "FILES_COMMITTED")
                 self._clear()
             return
         if len(pending) != 1:
@@ -141,29 +222,7 @@ class LedgerTransactionCoordinator:
         if state == "PREPARED":
             self._state(key, "FAILED")
         else:
-            if state == "FILES_COMMITTED":
-                manifest = json.loads((self.stage / "manifest.json").read_text())
-                if manifest["id"] != key:
-                    raise WriteConflict("Unexpected manifest")
-                main_text(
-                    manifest["currency"],
-                    {ACCOUNTS, COMMODITIES} | (set(manifest["changes"]) - {MAIN}),
-                )
-                self._publish(manifest)
-            manifest = json.loads((self.stage / "manifest.json").read_text())
-            main_text(
-                manifest["currency"], {ACCOUNTS, COMMODITIES} | (set(manifest["changes"]) - {MAIN})
-            )
-            if manifest["id"] != key or any(
-                (self.root / name).resolve() != self.root.resolve() / name
-                or _hash(self.root / name) != new
-                for name, (_, new) in manifest["changes"].items()
-            ):
-                raise WriteConflict("Published snapshot differs from manifest")
-            if state != "PROJECTION_READY" or self.projection.check()["state"] != "READY":
-                self.projection.rebuild()
-                self._state(key, "PROJECTION_READY")
-            self._state(key, "COMPLETED")
+            self._roll_forward_manifest(key, state)
         self._clear()
 
     def _existing(self, key, op_type):
@@ -184,7 +243,47 @@ class LedgerTransactionCoordinator:
             if MAIN not in files:
                 raise InvalidLedger("Missing manifest")
             main_text("CNY", set(files) - {MAIN})
-            return self._commit(key, "bootstrap", None, files, {}, False)
+            return self._commit(key, "bootstrap", None, files, {}, "full")
+
+    def _can_use_shard_fast(self, changes: dict[str, str], local_check: dict | None) -> bool:
+        if not local_check:
+            return False
+        tx_shards = set(changes) - {MAIN}
+        if not tx_shards or not all(name.startswith("transactions/") for name in tx_shards):
+            return False
+        accounts = sorted(set(local_check.get("affected_accounts") or ()))
+        min_day = local_check.get("min_day")
+        if not accounts or min_day is None:
+            return False
+        if any(
+            acct.partition(":")[0] not in ("Expenses", "Income", "Assets", "Liabilities")
+            for acct in accounts
+        ):
+            return False
+        if self.projection.status()["state"] != "READY":
+            return False
+        day_iso = min_day.isoformat() if isinstance(min_day, date) else str(min_day)
+        with self.engine.connect() as db:
+            if db.exec_driver_sql(
+                "SELECT 1 FROM proj_assertions WHERE has_pad=1 AND assert_date>=? LIMIT 1",
+                (day_iso,),
+            ).first():
+                return False
+            for acct in accounts:
+                if db.exec_driver_sql(
+                    "SELECT 1 FROM proj_assertions WHERE assert_date>=? AND (account=? OR ? LIKE account||':%') LIMIT 1",
+                    (day_iso, acct, acct),
+                ).first():
+                    return False
+            for idx in range(0, len(accounts), 400):
+                chunk = accounts[idx : idx + 400]
+                ph = ",".join("?" for _ in chunk)
+                if db.exec_driver_sql(
+                    f"SELECT 1 FROM proj_postings WHERE cost_dec IS NOT NULL AND account IN ({ph}) LIMIT 1",
+                    tuple(chunk),
+                ).first():
+                    return False
+        return True
 
     def replace(
         self,
@@ -193,8 +292,10 @@ class LedgerTransactionCoordinator:
         changes: dict[str, str],
         expected: dict,
         result_id=None,
+        *,
+        local_check: dict | None = None,
     ):
-        """Internal L3 command. Require a complete source fingerprint, not a stale editor copy."""
+        """Guarded ledger replace. Uses L2 shard-local validation when safe, otherwise full L3."""
         with self.writer_slot():
             key = str(operation_id)
             previous = self._existing(key, op_type)
@@ -209,7 +310,13 @@ class LedgerTransactionCoordinator:
             updated = main_text(currency, set(paths) | set(changes))
             if set(changes) - set(paths):
                 changes = {**changes, MAIN: updated}
-            return self._commit(key, op_type, result_id, changes, before, False)
+            mode = "shard" if self._can_use_shard_fast(changes, local_check) else "full"
+            try:
+                return self._commit(key, op_type, result_id, changes, before, mode)
+            except InvalidLedger:
+                if mode == "full":
+                    raise
+                return self._commit(key, op_type, result_id, changes, before, "full")
 
     def append_simple(
         self,
@@ -294,13 +401,14 @@ class LedgerTransactionCoordinator:
                     clean_meta[mk] = mv
 
             before = fingerprints(self.root)
-            drift = self.projection.check()
+            drift = self.projection.check(current=before)
             fast = drift["state"] == "READY"
             if not fast:
-                self.projection.rebuild()
+                self.projection.rebuild(file_fingerprints=before)
 
             has_price = False
             parsed_postings = []
+            involved_accounts: set[str] = set()
             with self.engine.connect() as db:
                 precisions = dict(
                     db.exec_driver_sql("SELECT code,precision FROM proj_commodities").all()
@@ -328,7 +436,6 @@ class LedgerTransactionCoordinator:
                         raise InvalidLedger("Ambiguous posting price")
                     if total_price is not None or unit_price is not None:
                         has_price = True
-                        fast = False
                         pval = total_price if total_price is not None else unit_price
                         if (
                             not isinstance(pval, Decimal)
@@ -358,23 +465,29 @@ class LedgerTransactionCoordinator:
                         raise InvalidLedger("Currency not allowed for account")
                     if acct.partition(":")[0] not in ("Expenses", "Income", "Assets", "Liabilities"):
                         fast = False
-                    if db.exec_driver_sql(
+                    if fast and db.exec_driver_sql(
                         "SELECT 1 FROM proj_assertions WHERE assert_date>=? AND (account=? OR ? LIKE account||':%') LIMIT 1",
                         (day.isoformat(), acct, acct),
                     ).first():
                         fast = False
+                    involved_accounts.add(acct)
                     parsed_postings.append(
                         (acct, amt, curr, total_price, unit_price, price_currency, pflag)
                     )
-                if (
-                    db.exec_driver_sql(
-                        "SELECT 1 FROM proj_assertions WHERE has_pad=1 LIMIT 1"
-                    ).first()
-                    or db.exec_driver_sql(
-                        "SELECT 1 FROM proj_postings WHERE cost_dec IS NOT NULL LIMIT 1"
-                    ).first()
-                ):
-                    fast = False
+                if fast:
+                    if db.exec_driver_sql(
+                        "SELECT 1 FROM proj_assertions WHERE has_pad=1 AND assert_date>=? LIMIT 1",
+                        (day.isoformat(),),
+                    ).first():
+                        fast = False
+                    elif involved_accounts:
+                        acct_list = sorted(involved_accounts)
+                        ph = ",".join("?" for _ in acct_list)
+                        if db.exec_driver_sql(
+                            f"SELECT 1 FROM proj_postings WHERE cost_dec IS NOT NULL AND account IN ({ph}) LIMIT 1",
+                            tuple(acct_list),
+                        ).first():
+                            fast = False
 
             def _fmt(val: Decimal, code: str) -> str:
                 if has_price and precisions[code] > 0 and -val.as_tuple().exponent < precisions[code]:
@@ -414,45 +527,66 @@ class LedgerTransactionCoordinator:
             if name not in before:
                 base, paths = read_manifest(self.root)
                 changes[MAIN] = main_text(base, (*paths, name))
+            mode = "append" if fast else "full"
             try:
-                return self._commit(key, op_type, identifier, changes, before, fast)
+                return self._commit(key, op_type, identifier, changes, before, mode)
             except InvalidLedger:
-                if not fast:
+                if mode == "full":
                     raise
-                return self._commit(key, op_type, identifier, changes, before, False)
+                return self._commit(key, op_type, identifier, changes, before, "full")
 
-    def _commit(self, key, op_type, result_id, changes, before, fast):
+    def _commit(self, key, op_type, result_id, changes, before, mode):
         candidate = self.stage / "candidate"
         self.stage.mkdir(mode=0o700)
         try:
-            _write(self.stage / "owner", b"BeanMind v5")
-            scope = (
-                ({ACCOUNTS, COMMODITIES} | set(changes)) - {MAIN}
-                if fast
-                else (set(before) | set(changes)) - {MAIN}
-            )
-            manifest = {"id": key, "changes": {}}
-            for name in sorted(scope) + [MAIN]:
-                if name in changes:
-                    if name not in before and (self.root / name).exists():
-                        raise WriteConflict("Untracked file")
-                    content = changes[name].encode()
-                    manifest["changes"][name] = [
-                        before[name][2] if name in before else None,
-                        sha256(content).hexdigest(),
-                    ]
-                else:
-                    content = (self.root / name).read_bytes()
-                if name == MAIN and fast:
-                    base, _ = read_manifest(self.root)
-                    content = main_text(base, scope).encode()
-                _write(candidate / name, content)
-            snapshot = load(candidate)
+            _write(self.stage / "owner", b"BeanMind v5", sync_parent=False)
+            manifest = {
+                "id": key,
+                "op_type": op_type,
+                "result_id": result_id,
+                "changes": {},
+            }
+            candidate_dirs = set()
+            for name in sorted(changes):
+                if name not in before and (self.root / name).exists():
+                    raise WriteConflict("Untracked file")
+                content = changes[name].encode()
+                manifest["changes"][name] = [
+                    before[name][2] if name in before else None,
+                    sha256(content).hexdigest(),
+                ]
+                dest = candidate / name
+                _write(dest, content, sync_parent=False)
+                cur = dest.parent
+                while True:
+                    candidate_dirs.add(cur)
+                    if cur == candidate:
+                        break
+                    cur = cur.parent
+
+            local_mode = mode in ("append", "shard")
+            if local_mode:
+                base, _ = read_manifest(self.root)
+                scope = tuple(sorted(({ACCOUNTS, COMMODITIES} | set(changes)) - {MAIN}))
+                snapshot = load_overlay(
+                    self.root,
+                    candidate,
+                    set(changes),
+                    currency=base,
+                    paths=scope,
+                )
+            else:
+                snapshot = load_overlay(self.root, candidate, set(changes))
+
             manifest["currency"] = snapshot.currency
-            if not fast and set(snapshot.paths) != (set(before) | set(changes)):
+            if not local_mode and set(snapshot.paths) != (set(before) | set(changes)):
                 raise InvalidLedger("Manifest mismatch")
+
             ids = set()
             added = None
+            shard_ids = set()
+            tx_shards = sorted(set(changes) - {MAIN})
+            cand_resolved = candidate.resolve()
             for entry in snapshot.entries:
                 if not isinstance(entry, data.Transaction) or entry.flag == flags.FLAG_PADDING:
                     continue
@@ -462,24 +596,42 @@ class LedgerTransactionCoordinator:
                 ids.add(identifier)
                 if identifier == result_id:
                     added = entry
-            if fast:
-                if added is None or any(p.cost or p.price for p in added.postings):
-                    raise InvalidLedger("Not a simple transaction")
+                if mode == "shard":
+                    if any(p.cost for p in entry.postings):
+                        raise InvalidLedger("Cost lot requires full validation")
+                    filename = entry.meta.get("filename")
+                    if filename:
+                        try:
+                            rel = str(Path(filename).relative_to(cand_resolved))
+                        except ValueError:
+                            rel = None
+                        if rel in tx_shards:
+                            shard_ids.add(identifier)
+
+            if mode == "append":
+                if added is None or any(p.cost for p in added.postings):
+                    raise InvalidLedger("Not a fast-path transaction")
                 with self.engine.connect() as db:
                     if db.exec_driver_sql(
                         "SELECT 1 FROM proj_transactions WHERE id=?", (result_id,)
                     ).first():
                         raise InvalidLedger("Duplicate transaction ID")
-                if MAIN in changes:
-                    (candidate / MAIN).unlink()
-                    _write(candidate / MAIN, changes[MAIN].encode())
-            for directory in candidate.rglob("*"):
-                if directory.is_dir():
-                    _sync(directory)
-            _sync(candidate)
-            _write(self.stage / "manifest.json", json.dumps(manifest).encode())
-            _sync(self.root.parent)
-            if before and fingerprints(self.root) != before:
+            elif mode == "shard" and shard_ids:
+                shard_list = sorted(shard_ids)
+                shard_ph = ",".join("?" for _ in tx_shards)
+                with self.engine.connect() as db:
+                    for idx in range(0, len(shard_list), 400):
+                        chunk = shard_list[idx : idx + 400]
+                        id_ph = ",".join("?" for _ in chunk)
+                        if db.exec_driver_sql(
+                            f"SELECT 1 FROM proj_transactions WHERE id IN ({id_ph}) AND source_file NOT IN ({shard_ph}) LIMIT 1",
+                            (*chunk, *tx_shards),
+                        ).first():
+                            raise InvalidLedger("Duplicate transaction ID")
+
+            _write(self.stage / "manifest.json", json.dumps(manifest).encode(), sync_parent=False)
+            _sync_dirs([*candidate_dirs, self.stage, self.root.parent])
+            if before and not stat_matches(self.root, before) and fingerprints(self.root) != before:
                 raise WriteConflict("Ledger changed during validation")
             now = _now()
             with self.engine.begin() as db:
@@ -492,16 +644,30 @@ class LedgerTransactionCoordinator:
             raise
         try:
             self._state(key, "FILES_COMMITTED")
+            _write(self.stage / "committed", key.encode(), sync_parent=True)
             self._publish(manifest)
-            if fast:
-                # Only the new directive is projected. It now lives under the real root.
-                name = month_path(added.date)
-                added = added._replace(
-                    meta={**added.meta, "filename": str(self.root.resolve() / name)}
+            resolved_root = self.root.resolve()
+            updated_fp = {
+                **before,
+                **{name: fingerprint(self.root, name, resolved_root=resolved_root) for name in changes},
+            }
+            if mode == "append":
+                added = remap_entry_root(added, candidate, self.root)
+                self.projection.append(self.root, added, list(changes), updated_fp)
+            elif mode == "shard":
+                remapped = remap_snapshot(snapshot, candidate, self.root)
+                self.projection.apply_shard_changes(
+                    remapped,
+                    list(changes),
+                    file_fingerprints=updated_fp,
                 )
-                self.projection.append(self.root, added, list(changes))
             else:
-                self.projection.rebuild()
+                remapped = remap_snapshot(snapshot, candidate, self.root)
+                self.projection.rebuild(
+                    snapshot=remapped,
+                    file_fingerprints=updated_fp,
+                    mark_dirty=False,
+                )
             self._state(key, "PROJECTION_READY")
             self._state(key, "COMPLETED")
             self._clear()

@@ -45,6 +45,7 @@ const appVersion = ref('')
 const currency = ref<string | null>(null)
 const projectionState = ref<'READY' | 'DIRTY'>('READY')
 const openReimbCount = ref(0)
+const openReimbTotals = ref<Record<string, string>>({})
 const pendingRecCount = ref(0)
 
 const now = new Date()
@@ -155,6 +156,7 @@ async function reloadShellBadges() {
     if (rRes.ok) {
       const r = await rRes.json()
       openReimbCount.value = (r.items ?? []).filter((i: { status: string }) => i.status !== 'settled').length
+      openReimbTotals.value = r.open_totals ?? {}
     }
     if (recRes.ok) {
       const rec = await recRes.json()
@@ -179,8 +181,6 @@ function openTemplateManager() {
 function onTransactionSaved() {
   lastNotice.value = '已保存记账'
   ledgerTick.value += 1
-  reloadTemplates()
-  reloadShellBadges()
 }
 
 provide(SHELL_KEY, {
@@ -190,6 +190,9 @@ provide(SHELL_KEY, {
   lastNotice,
   activeMonth,
   operatingCurrency,
+  openReimbCount,
+  openReimbTotals,
+  pendingRecCount,
   shiftMonth,
   openComposer,
   openTemplateManager,
@@ -441,6 +444,7 @@ onBeforeUnmount(() => {
         :templates="templates"
         @saved="onTransactionSaved"
         @template-saved="reloadTemplates"
+        @template-used="reloadTemplates"
         @lock="locked = $event"
       />
       <TemplateManager
