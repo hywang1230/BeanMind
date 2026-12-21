@@ -758,7 +758,7 @@ def update_transaction(
                 raise WriteConflict("Operation ID already used")
 
             row = db.exec_driver_sql(
-                """SELECT id,is_complex,source_file,source_lineno,source_endline,content_hash,meta_json
+                """SELECT id,tx_date,is_complex,source_file,source_lineno,source_endline,content_hash,meta_json
                    FROM proj_transactions WHERE id=?""",
                 (tx_id,),
             ).mappings().first()
@@ -768,6 +768,12 @@ def update_transaction(
                 raise ComplexTransactionReadonly("Complex transaction cannot be edited")
             if row["content_hash"] != etag:
                 raise OptimisticLockConflict("Transaction modified concurrently")
+            old_accounts = {
+                r[0]
+                for r in db.exec_driver_sql(
+                    "SELECT account FROM proj_postings WHERE transaction_id=?", (tx_id,)
+                ).all()
+            }
 
             expected = {
                 path: (mtime, size, digest)
@@ -887,8 +893,17 @@ def update_transaction(
                 target_file: target_old + ("\n" if target_old and not target_old.endswith("\n\n") else "") + rendered,
             }
 
+        affected_accounts = old_accounts | {p[0] for p in parsed_postings}
+        min_day = min(date.fromisoformat(row["tx_date"]), day)
         try:
-            return writer.replace(operation_id, "tx_update", changes, expected, tx_id)
+            return writer.replace(
+                operation_id,
+                "tx_update",
+                changes,
+                expected,
+                tx_id,
+                local_check={"affected_accounts": affected_accounts, "min_day": min_day},
+            )
         except RebuildFailed as exc:
             raise Unconfirmed(str(operation_id)) from exc
 
@@ -913,7 +928,7 @@ def delete_transaction(
                 raise WriteConflict("Operation ID already used")
 
             row = db.exec_driver_sql(
-                """SELECT id,is_complex,source_file,source_lineno,source_endline,content_hash
+                """SELECT id,tx_date,is_complex,source_file,source_lineno,source_endline,content_hash
                    FROM proj_transactions WHERE id=?""",
                 (tx_id,),
             ).mappings().first()
@@ -923,6 +938,12 @@ def delete_transaction(
                 raise ComplexTransactionReadonly("Synthetic pad entry cannot be deleted directly")
             if row["content_hash"] != etag:
                 raise OptimisticLockConflict("Transaction modified concurrently")
+            old_accounts = {
+                r[0]
+                for r in db.exec_driver_sql(
+                    "SELECT account FROM proj_postings WHERE transaction_id=?", (tx_id,)
+                ).all()
+            }
             expected = {
                 path: (mtime, size, digest)
                 for path, mtime, size, digest in db.exec_driver_sql(
@@ -940,7 +961,17 @@ def delete_transaction(
 
         changes = {src_file: _splice_remove(old_lines, start, end)}
         try:
-            return writer.replace(operation_id, "tx_delete", changes, expected, tx_id)
+            return writer.replace(
+                operation_id,
+                "tx_delete",
+                changes,
+                expected,
+                tx_id,
+                local_check={
+                    "affected_accounts": old_accounts,
+                    "min_day": date.fromisoformat(row["tx_date"]),
+                },
+            )
         except RebuildFailed as exc:
             raise Unconfirmed(str(operation_id)) from exc
 

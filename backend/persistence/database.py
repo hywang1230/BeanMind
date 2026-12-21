@@ -77,6 +77,10 @@ def open_database(path: Path) -> Engine:
     @event.listens_for(engine, "connect")
     def configure(connection, _record):
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA synchronous = NORMAL")
+        connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("PRAGMA cache_size = -16000")
         connection.create_aggregate("_DecimalSum", 1, _DecimalSum)
         connection.create_collation("decimal_order", _compare)
 

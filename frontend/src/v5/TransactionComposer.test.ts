@@ -147,6 +147,8 @@ describe('TransactionComposer', () => {
 
     const postCall = fetch.mock.calls.find(c => c[0] === '/api/v1/transactions')
     expect(postCall).toBeTruthy()
+    const accountsCall = fetch.mock.calls.find(c => String(c[0]).startsWith('/api/v1/accounts'))
+    expect(String(accountsCall?.[0])).toContain('include_balances=false')
     expect(JSON.parse(postCall![1].body)).toMatchObject({
       tx_kind: 'expense',
       debit: 'Expenses:Food',

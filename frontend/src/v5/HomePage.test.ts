@@ -1,8 +1,10 @@
+import { ref } from 'vue'
 import { createPinia } from 'pinia'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import HomePage from './HomePage.vue'
 import { usePreferences } from './preferences'
+import { SHELL_KEY } from './shell'
 import type { TransactionView } from './transactions'
 
 const txNoMemo: TransactionView = {
@@ -120,5 +122,42 @@ describe('HomePage recent transactions', () => {
     expect(rows[1]!.find('.tx-title-ellipsis').text().trim()).toBe('购物 · 信用卡')
     expect(rows[1]!.find('.tx-sub-ellipsis').text().replace(/\s+/g, ' ').trim()).toBe('12-10 · 苹果官网 · 保护壳')
     expect(page.text()).not.toContain('无备注')
+  })
+
+  it('reuses shell badge counts without duplicate reimbursements or recurring fetches', async () => {
+    mockMatchMedia(false)
+    mockHomeApi()
+    const pinia = createPinia()
+    usePreferences(pinia).hidden = false
+    const page = mount(HomePage, {
+      global: {
+        plugins: [pinia],
+        mocks: { $router: { push: vi.fn() } },
+        provide: {
+          [SHELL_KEY]: {
+            appVersion: ref('5.0.2'),
+            templates: ref([]),
+            ledgerTick: ref(0),
+            lastNotice: ref(''),
+            activeMonth: ref('2026-12'),
+            operatingCurrency: ref('CNY'),
+            openReimbCount: ref(2),
+            openReimbTotals: ref({ CNY: '300' }),
+            pendingRecCount: ref(1),
+            shiftMonth: vi.fn(),
+            openComposer: vi.fn(),
+            openTemplateManager: vi.fn(),
+            reloadTemplates: vi.fn(),
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    const calledUrls = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]))
+    expect(calledUrls.some(u => u.startsWith('/api/v1/reimbursements'))).toBe(false)
+    expect(calledUrls.some(u => u.startsWith('/api/v1/recurring/runs'))).toBe(false)
+    expect(page.text()).toContain('待报销 / AA')
+    expect(page.text()).toContain('周期记账待确认')
   })
 })
