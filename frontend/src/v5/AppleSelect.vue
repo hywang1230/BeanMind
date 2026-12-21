@@ -33,7 +33,6 @@ const query = ref('')
 const activeIndex = ref(-1)
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
-const searchRef = ref<HTMLInputElement | null>(null)
 const listRef = ref<HTMLElement | null>(null)
 const listId = useId()
 const panelStyle = ref<Record<string, string>>({ position: 'fixed' })
@@ -114,8 +113,7 @@ function openPanel() {
   addListeners()
   nextTick(() => {
     updatePosition()
-    if (props.searchable) searchRef.value?.focus({ preventScroll: true })
-    else listRef.value?.focus({ preventScroll: true })
+    listRef.value?.focus({ preventScroll: true })
     scrollActiveIntoView()
   })
 }
@@ -247,7 +245,6 @@ onBeforeUnmount(removeListeners)
       <div v-if="searchable" class="as-search">
         <Search :size="14" aria-hidden="true" />
         <input
-          ref="searchRef"
           v-model="query"
           type="text"
           inputmode="search"

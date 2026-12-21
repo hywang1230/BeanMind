@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import accountsSrc from './AccountsPage.vue?raw'
+import composerSrc from './TransactionComposer.vue?raw'
 import currenciesSrc from './CurrenciesRatesPage.vue?raw'
 import reconcileSrc from './ReconcileWorkbenchPage.vue?raw'
 import reimbursementsSrc from './ReimbursementsPage.vue?raw'
@@ -39,5 +40,20 @@ describe('Mobile layout regression guards', () => {
     expect(reconcileSrc).toMatch(/@media\(max-width:767px\)\s*\{[\s\S]*\.right-pane\s*\{[^}]*position:\s*static;[^}]*order:\s*-1;/)
     expect(currenciesSrc).toMatch(/\.curr-actions\s*\{[^}]*flex-wrap:\s*nowrap;/s)
     expect(currenciesSrc).toMatch(/\.safe-controls\s*\{[^}]*grid-template-columns:\s*minmax\(0,1fr\);/s)
+  })
+
+  it('isolates scrolling inside the transaction composer body so the sheet and keypad do not wobble on touch', () => {
+    expect(composerSrc).toContain('class="composer-scroll"')
+    expect(composerSrc).toMatch(/\.v5-shade\s*\{[^}]*touch-action:\s*none;[^}]*overscroll-behavior:\s*none;/s)
+    expect(composerSrc).toMatch(/\.v5-composer\s*\{[^}]*overflow:\s*hidden;[^}]*overscroll-behavior:\s*none;[^}]*touch-action:\s*none;/s)
+    expect(composerSrc).toMatch(/\.composer-scroll\s*\{[^}]*overflow-y:\s*auto;[^}]*overflow-x:\s*hidden;[^}]*overscroll-behavior:\s*none;[^}]*touch-action:\s*pan-y;/s)
+    expect(composerSrc).not.toMatch(/\.keypad-wrap\.mobile-sticky\s*\{[^}]*position:\s*sticky;/s)
+  })
+
+  it('renders explicit date filter placeholders so empty date inputs are not blank on iOS', () => {
+    expect(transactionsSrc).toContain("{{ startDate || '开始日期' }}")
+    expect(transactionsSrc).toContain("{{ endDate || '结束日期' }}")
+    expect(transactionsSrc).toMatch(/\.date-field\s*\{[^}]*position:\s*relative;/s)
+    expect(transactionsSrc).toMatch(/\.compact-date\s*\{[^}]*position:\s*absolute;[^}]*opacity:\s*0;/s)
   })
 })

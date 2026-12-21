@@ -311,4 +311,58 @@ describe('TransactionComposer', () => {
     expect(document.body.querySelector('.transfer-layout')).toBeNull()
     expect(document.body.querySelector('.composer-form-transfer')).toBeNull()
   })
+
+  it('allows collapsing the mobile keypad and renders a full-width date field wrapper', async () => {
+    await mountComposer()
+    const keypadWrap = document.body.querySelector('.keypad-wrap') as HTMLElement
+    const foot = document.body.querySelector('.composer-foot') as HTMLElement
+    expect(keypadWrap.classList.contains('mobile-sticky')).toBe(true)
+    expect(foot.classList.contains('mobile-hide')).toBe(true)
+
+    const collapseBtn = document.body.querySelector('button.keypad-collapse-btn') as HTMLButtonElement
+    expect(collapseBtn).toBeTruthy()
+    collapseBtn.click()
+    await flushPromises()
+    expect(keypadWrap.classList.contains('mobile-sticky')).toBe(false)
+    expect(foot.classList.contains('mobile-hide')).toBe(false)
+
+    const dateField = document.body.querySelector('.date-field') as HTMLElement
+    expect(dateField).toBeTruthy()
+    expect(dateField.querySelector('input[type="date"][aria-label="记账日期"]')).toBeTruthy()
+    expect(dateField.querySelector('.date-display')?.textContent?.trim()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
+  it('uses custom keypad instead of system keyboard on mobile and auto-collapses when leaving amount area', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
+      matches: true,
+      media: '(max-width: 767px)',
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })))
+    await mountComposer()
+
+    const amountInput = document.body.querySelector('input[aria-label="金额"]') as HTMLInputElement
+    const amountBox = document.body.querySelector('.amount-box') as HTMLElement
+    const keypadWrap = document.body.querySelector('.keypad-wrap') as HTMLElement
+
+    expect(amountInput.getAttribute('inputmode')).toBe('none')
+    expect(amountInput.readOnly).toBe(true)
+    expect(keypadWrap.classList.contains('mobile-sticky')).toBe(true)
+    expect(amountBox.classList.contains('keypad-active')).toBe(true)
+
+    const narrationInput = document.body.querySelector('input[aria-label="备注"]') as HTMLInputElement
+    narrationInput.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect(keypadWrap.classList.contains('mobile-sticky')).toBe(false)
+    expect(amountBox.classList.contains('keypad-active')).toBe(false)
+
+    amountBox.click()
+    await flushPromises()
+    expect(keypadWrap.classList.contains('mobile-sticky')).toBe(true)
+    expect(amountBox.classList.contains('keypad-active')).toBe(true)
+  })
 })
