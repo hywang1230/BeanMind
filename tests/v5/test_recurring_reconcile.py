@@ -204,3 +204,240 @@ def test_reconcile_assert_explicit_adjustment_pad_and_history_guard(tmp_path):
     assert r_pad_ok.status_code == 200
     assert proj.check()["drift"] == 0
     load(root)
+
+
+def test_recurring_rule_update_for_active_and_ended_rules(tmp_path):
+    client, root, proj = _setup(tmp_path)
+
+    # Create a monthly rule that runs once on 2026-01-15 and ends on 2026-01-31
+    created = client.post(
+        "/api/v1/recurring/rules",
+        json={
+            "name": "宽带费",
+            "mode": "auto",
+            "tx_kind": "expense",
+            "frequency": "monthly",
+            "day_of_month": 15,
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-31",
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Bank:Savings",
+                "amount": "100.00",
+                "currency": "CNY",
+                "narration": "旧宽带",
+            },
+        },
+    )
+    assert created.status_code == 200
+    rule_id = created.json()["id"]
+    assert created.json()["next_run_date"] == "2026-01-15"
+
+    # Scan so it executes 2026-01-15 and becomes ended (next_run_date=None)
+    scan = client.post("/api/v1/recurring/scan", json={"as_of": "2026-01-16"})
+    assert scan.status_code == 200
+    assert len(scan.json()["executed"]) == 1
+    ended_rule = client.get("/api/v1/recurring/rules").json()["rules"][0]
+    assert ended_rule["next_run_date"] is None
+
+    # 1. Edit ended rule metadata/amount without changing end_date -> stays ended (next_run_date=None)
+    upd1 = client.put(
+        f"/api/v1/recurring/rules/{rule_id}",
+        json={
+            "name": "宽带费（已归档）",
+            "mode": "confirm",
+            "tx_kind": "expense",
+            "frequency": "monthly",
+            "day_of_month": 15,
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-31",
+            "is_active": True,
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Bank:Savings",
+                "amount": "120.00",
+                "currency": "CNY",
+                "narration": "更新备注",
+            },
+        },
+    )
+    assert upd1.status_code == 200
+    assert upd1.json()["name"] == "宽带费（已归档）"
+    assert upd1.json()["payload"]["amount"] == "120"
+    assert upd1.json()["next_run_date"] is None
+
+    # 2. Edit ended rule and extend end_date -> reactivates cleanly at next period (2026-02-15), not 2026-01-15
+    upd2 = client.put(
+        f"/api/v1/recurring/rules/{rule_id}",
+        json={
+            "name": "宽带费（续期）",
+            "mode": "confirm",
+            "tx_kind": "expense",
+            "frequency": "monthly",
+            "day_of_month": 15,
+            "start_date": "2026-01-01",
+            "end_date": "2026-04-30",
+            "is_active": True,
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Bank:Savings",
+                "amount": "129.00",
+                "currency": "CNY",
+                "narration": "续期宽带",
+            },
+        },
+    )
+    assert upd2.status_code == 200
+    assert upd2.json()["next_run_date"] == "2026-02-15"
+
+    # 3. Edit active rule schedule (day_of_month 15 -> 20) -> recalculates next_run_date to 2026-02-20
+    upd3 = client.put(
+        f"/api/v1/recurring/rules/{rule_id}",
+        json={
+            "name": "宽带费（续期）",
+            "mode": "confirm",
+            "tx_kind": "expense",
+            "frequency": "monthly",
+            "day_of_month": 20,
+            "start_date": "2026-01-01",
+            "end_date": "2026-04-30",
+            "is_active": True,
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Bank:Savings",
+                "amount": "129.00",
+                "currency": "CNY",
+                "narration": "续期宽带",
+            },
+        },
+    )
+    assert upd3.status_code == 200
+    assert upd3.json()["next_run_date"] == "2026-02-20"
+
+    # 4. Shorten end_date before next_run_date -> marks ended again (next_run_date=None)
+    upd4 = client.put(
+        f"/api/v1/recurring/rules/{rule_id}",
+        json={
+            "name": "宽带费（提前结束）",
+            "mode": "confirm",
+            "tx_kind": "expense",
+            "frequency": "monthly",
+            "day_of_month": 20,
+            "start_date": "2026-01-01",
+            "end_date": "2026-02-10",
+            "is_active": False,
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Bank:Savings",
+                "amount": "129.00",
+                "currency": "CNY",
+                "narration": "提前结束",
+            },
+        },
+    )
+    assert upd4.status_code == 200
+    assert upd4.json()["next_run_date"] is None
+    assert upd4.json()["is_active"] is False
+    assert proj.check()["drift"] == 0
+    load(root)
+
+
+def test_recurring_multi_day_weekly_and_monthly_schedules(tmp_path):
+    client, root, proj = _setup(tmp_path)
+
+    # 1. Weekly Mon/Tue/Wed ([0, 1, 2]) starting on Tue 2026-01-06 with interval_val=2
+    w = client.post(
+        "/api/v1/recurring/rules",
+        json={
+            "name": "健身课",
+            "mode": "auto",
+            "tx_kind": "expense",
+            "frequency": "weekly",
+            "interval_val": 2,
+            "days_of_week": [2, 0, 1, 1],
+            "start_date": "2026-01-06",  # Tuesday
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Cash",
+                "amount": "50",
+                "currency": "CNY",
+                "narration": "健身",
+            },
+        },
+    )
+    assert w.status_code == 200
+    w_rule = w.json()
+    assert w_rule["days_of_week"] == [0, 1, 2]
+    assert w_rule["day_of_week"] == 0
+    assert w_rule["next_run_date"] == "2026-01-06"
+
+    # Scan on 2026-01-08 -> runs Tue 01-06 and Wed 01-07, then advances +2 weeks to Mon 2026-01-19
+    scan_w1 = client.post("/api/v1/recurring/scan", json={"as_of": "2026-01-08"})
+    assert scan_w1.status_code == 200
+    assert [r["scheduled_date"] for r in scan_w1.json()["executed"]] == ["2026-01-06", "2026-01-07"]
+    w_after = [r for r in client.get("/api/v1/recurring/rules").json()["rules"] if r["id"] == w_rule["id"]][0]
+    assert w_after["next_run_date"] == "2026-01-19"
+
+    # 2. Monthly multi-day [15, 30, 31] starting 2026-02-01 -> Feb clamps 30 & 31 into single 2026-02-28
+    m = client.post(
+        "/api/v1/recurring/rules",
+        json={
+            "name": "分期扣款",
+            "mode": "auto",
+            "tx_kind": "expense",
+            "frequency": "monthly",
+            "days_of_month": [31, 15, 30],
+            "start_date": "2026-02-01",
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Bank:Savings",
+                "amount": "80",
+                "currency": "CNY",
+                "narration": "分期",
+            },
+        },
+    )
+    assert m.status_code == 200
+    m_rule = m.json()
+    assert m_rule["days_of_month"] == [15, 30, 31]
+    assert m_rule["next_run_date"] == "2026-02-15"
+
+    # Scan on 2026-02-20 -> executes 02-15, next is 02-28
+    scan_m1 = client.post("/api/v1/recurring/scan", json={"as_of": "2026-02-20"})
+    assert scan_m1.status_code == 200
+    assert [r["scheduled_date"] for r in scan_m1.json()["executed"] if r["rule_id"] == m_rule["id"]] == ["2026-02-15"]
+    m_after1 = [r for r in client.get("/api/v1/recurring/rules").json()["rules"] if r["id"] == m_rule["id"]][0]
+    assert m_after1["next_run_date"] == "2026-02-28"
+
+    # Scan on 2026-03-02 -> executes 02-28 once (deduplicated!), next is 03-15
+    scan_m2 = client.post("/api/v1/recurring/scan", json={"as_of": "2026-03-02"})
+    assert scan_m2.status_code == 200
+    assert [r["scheduled_date"] for r in scan_m2.json()["executed"] if r["rule_id"] == m_rule["id"]] == ["2026-02-28"]
+    m_after2 = [r for r in client.get("/api/v1/recurring/rules").json()["rules"] if r["id"] == m_rule["id"]][0]
+    assert m_after2["next_run_date"] == "2026-03-15"
+
+    # Edit monthly rule days_of_month to [10, 25] -> recalculates next_run_date from last run (02-28) to 03-10
+    upd_m = client.put(
+        f"/api/v1/recurring/rules/{m_rule['id']}",
+        json={
+            "name": "分期扣款",
+            "mode": "auto",
+            "tx_kind": "expense",
+            "frequency": "monthly",
+            "days_of_month": [10, 25],
+            "start_date": "2026-02-01",
+            "is_active": True,
+            "payload": {
+                "category": "Expenses:Food",
+                "account": "Assets:Bank:Savings",
+                "amount": "80",
+                "currency": "CNY",
+                "narration": "分期",
+            },
+        },
+    )
+    assert upd_m.status_code == 200
+    assert upd_m.json()["days_of_month"] == [10, 25]
+    assert upd_m.json()["next_run_date"] == "2026-03-10"
+    assert proj.check()["drift"] == 0
+    load(root)

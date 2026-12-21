@@ -345,6 +345,7 @@ h2 { font-size: 15px; font-weight: 700; margin: 0; display: flex; align-items: c
 }
 
 @media (max-width: 767px) {
+  .canvas { overscroll-behavior-y: contain; }
   .app-shell { flex-direction: column; }
   .sidebar, .search-trigger, .top-record, .desktop-only { display: none !important; }
   .topbar { height: 58px; padding: 0 12px; gap: 8px; }

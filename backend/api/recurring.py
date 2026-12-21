@@ -57,6 +57,8 @@ class RecurringRuleInput(BaseModel):
     interval_val: int = Field(default=1, strict=True, ge=1, le=365)
     day_of_month: int | None = Field(default=None, strict=True, ge=1, le=31)
     day_of_week: int | None = Field(default=None, strict=True, ge=0, le=6)
+    days_of_month: list[Annotated[int, Field(strict=True, ge=1, le=31)]] | None = Field(default=None, max_length=31)
+    days_of_week: list[Annotated[int, Field(strict=True, ge=0, le=6)]] | None = Field(default=None, max_length=7)
     start_date: Day
     end_date: Day | None = None
     is_active: StrictBool = True
@@ -100,6 +102,8 @@ def register_recurring(app: FastAPI, writer: LedgerTransactionCoordinator):
                 interval_val=payload.interval_val,
                 day_of_month=payload.day_of_month,
                 day_of_week=payload.day_of_week,
+                days_of_month=payload.days_of_month,
+                days_of_week=payload.days_of_week,
                 start_date=payload.start_date,
                 end_date=payload.end_date,
                 is_active=payload.is_active,
@@ -121,6 +125,8 @@ def register_recurring(app: FastAPI, writer: LedgerTransactionCoordinator):
                 interval_val=payload.interval_val,
                 day_of_month=payload.day_of_month,
                 day_of_week=payload.day_of_week,
+                days_of_month=payload.days_of_month,
+                days_of_week=payload.days_of_week,
                 start_date=payload.start_date,
                 end_date=payload.end_date,
                 is_active=payload.is_active,

@@ -442,6 +442,8 @@ def copy_settings(old, db, base, ids, allow_unmatched_executions=False):
                 config.get("interval_days") or 1,
                 days[0] if len(days) == 1 else None,
                 weekdays[0] if len(weekdays) == 1 else None,
+                json.dumps(sorted(set(days))) if days else None,
+                json.dumps(sorted(set(weekdays))) if weekdays else None,
                 r["start_date"],
                 r["end_date"],
                 None,

@@ -130,6 +130,7 @@ watch(phase, state => {
   }
 })
 
+if (shell) watch(shell.ledgerTick, load)
 onMounted(load)
 
 function openAdvance() {

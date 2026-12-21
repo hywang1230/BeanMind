@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
+import PullToRefresh from './PullToRefresh.vue'
 import PwaPrompt from './PwaPrompt.vue'
 import SetupWizard from './SetupWizard.vue'
 import TemplateManager from './TemplateManager.vue'
@@ -184,8 +185,24 @@ provide(SHELL_KEY, {
   reloadTemplates,
 })
 
+let refreshingShell = false
+
+async function handlePullRefresh() {
+  if (status.value !== 'active') {
+    await refresh()
+    return
+  }
+  refreshingShell = true
+  ledgerTick.value += 1
+  try {
+    await Promise.all([reloadTemplates(), reloadShellBadges()])
+  } finally {
+    refreshingShell = false
+  }
+}
+
 watch(ledgerTick, () => {
-  if (status.value === 'active') reloadShellBadges()
+  if (status.value === 'active' && !refreshingShell) reloadShellBadges()
 })
 
 async function loadAppVersion() {
@@ -364,11 +381,16 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <main class="workspace">
-          <RouterView v-slot="{ Component }">
-            <component :is="Component" :key="route.path" @lock="locked = $event" />
-          </RouterView>
-        </main>
+        <PullToRefresh
+          :disabled="locked || composerOpen || templateManagerOpen || moreMenuOpen"
+          :on-refresh="handlePullRefresh"
+        >
+          <main class="workspace">
+            <RouterView v-slot="{ Component }">
+              <component :is="Component" :key="route.path" @lock="locked = $event" />
+            </RouterView>
+          </main>
+        </PullToRefresh>
       </div>
 
       <!-- Mobile Bottom 5-Slot TabBar -->
