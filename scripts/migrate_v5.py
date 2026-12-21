@@ -1,8 +1,10 @@
-"""Offline 4.0.8 -> v5 migration. No implicit paths; publish only after verification."""
+"""Offline 4.0.8 -> v5 migration. No implicit paths; publish and clean old data only after verification."""
 
 import argparse
 import json
+import os
 import re
+import shutil
 import sqlite3
 import sys
 from collections import Counter, defaultdict
@@ -29,7 +31,7 @@ from backend.ledger.format import (
     skeleton,
     uuid7,
 )
-from backend.ledger.loader_adapter import load
+from backend.ledger.loader_adapter import InvalidLedger, load, read_manifest
 from backend.ledger.total_price import SourcePrices, TotalPrice
 from backend.persistence.database import decimal_text, open_database
 from backend.persistence.projection import Projection
@@ -78,9 +80,73 @@ def _transaction_id(entry: data.Transaction, content_hash: str, source_path: Pat
     return uuid5(NAMESPACE_URL, f"{fname}:{entry.meta.get('lineno', 0)}:{content_hash}").hex
 
 
+LEGACY_DATABASE_TABLES = frozenset(
+    {"currencies", "monthly_budgets", "monthly_budget_items", "recurring_rules", "recurring_executions"}
+)
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def _ledger_kind(main):
+    if not main.exists() and not main.is_symlink():
+        return "missing"
+    if main.is_symlink() or not main.is_file():
+        return "unknown"
+    try:
+        read_manifest(main.parent)
+    except InvalidLedger:
+        return "legacy"
+    return "v5"
+
+
+def _database_kind(database):
+    if not database.exists() and not database.is_symlink():
+        return "missing"
+    if database.is_symlink() or not database.is_file():
+        return "unknown"
+    if database.stat().st_size == 0:
+        return "empty"
+    try:
+        with closing(
+            sqlite3.connect(database.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)
+        ) as db:
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "proj_meta" in tables:
+                row = db.execute(
+                    "SELECT value FROM proj_meta WHERE key='schema_version'"
+                ).fetchone()
+                return "v5" if row and row[0] == "5" else "unknown"
+            if not tables:
+                return "empty"
+            if LEGACY_DATABASE_TABLES <= tables:
+                return "legacy"
+    except sqlite3.Error:
+        return "unknown"
+    return "unknown"
+
+
+def classify_legacy_data(main, database):
+    """Return 'none', 'v5' or 'legacy'; reject mixed or incomplete data layouts."""
+    ledger = _ledger_kind(main)
+    db = _database_kind(database)
+    if ledger == "missing" and db in ("missing", "empty"):
+        return "none"
+    if ledger == "missing" and db == "v5":
+        return "v5"
+    if ledger == "v5" and db in ("missing", "empty", "v5"):
+        return "v5"
+    if ledger == "legacy" and db == "legacy":
+        return "legacy"
+    if ledger == "legacy" and db in ("missing", "empty"):
+        raise ValueError("legacy ledger present without legacy database")
+    if ledger == "missing" and db == "legacy":
+        raise ValueError("legacy database present without legacy ledger")
+    if {ledger, db} == {"legacy", "v5"}:
+        raise ValueError("mixed legacy and v5 data detected")
+    raise ValueError(f"unrecognized data state: ledger={ledger} database={db}")
 
 
 def digest(path):
@@ -444,7 +510,334 @@ def copy_settings(old, db, base, ids, allow_unmatched_executions=False):
         )
 
 
-def migrate(main, database, output=None, apply=False, allow_unmatched_executions=False):
+def _ensure_legacy_ledger(main):
+    try:
+        read_manifest(main.parent)
+    except InvalidLedger:
+        return
+    raise ValueError("refusing to remove v5 ledger")
+
+
+def _ensure_legacy_database(database):
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    require("proj_meta" not in tables, "refusing to remove v5 database")
+    require(LEGACY_DATABASE_TABLES <= tables, "not a legacy database")
+
+
+def _validate_cleanup_targets(main, database, output, backup_dir):
+    root = main.parent.resolve()
+    require(not database.is_symlink() and database.is_file(), "invalid legacy database")
+    require(not database.is_relative_to(output), "invalid cleanup target")
+    require(not output.is_relative_to(root), "invalid cleanup target")
+    if backup_dir is not None:
+        backup_dir = backup_dir.resolve()
+        require(
+            not backup_dir.is_symlink() and not backup_dir.exists(),
+            "backup directory must be new",
+        )
+        require(backup_dir.parent.is_dir(), "backup parent missing")
+        require(
+            not backup_dir.is_relative_to(root)
+            and not backup_dir.is_relative_to(output)
+            and not output.is_relative_to(backup_dir),
+            "invalid backup location",
+        )
+
+
+def _backup_old(main, database, sources, backup_dir):
+    root = main.parent.resolve()
+    backup_dir.mkdir()
+    try:
+        copies = []
+        for source in sorted(sources, key=lambda p: str(p)):
+            require(not source.is_symlink() and source.is_file(), "invalid legacy source")
+            relative = source.resolve().relative_to(root)
+            dest = backup_dir / "ledger" / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest, follow_symlinks=False)
+            copies.append((source, dest))
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = Path(str(database) + suffix)
+            if not path.exists():
+                continue
+            require(path.is_file() and not path.is_symlink(), "invalid legacy database file")
+            dest = backup_dir / path.name
+            shutil.copy2(path, dest, follow_symlinks=False)
+            copies.append((path, dest))
+        for source, dest in copies:
+            require(digest(source) == digest(dest), "backup verification failed")
+    except Exception:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
+
+
+def _verify_published(output, base, ids):
+    ledger = output / "ledger"
+    db_path = output / "beanmind.db"
+    id_map = output / "migration-id-map.json"
+    require(
+        output.is_dir()
+        and not output.is_symlink()
+        and ledger.is_dir()
+        and not ledger.is_symlink()
+        and db_path.is_file()
+        and id_map.is_file(),
+        "published output incomplete",
+    )
+    require(load(ledger).currency == base, "published currency mismatch")
+    require(
+        json.loads(id_map.read_text(encoding="utf-8")) == ids,
+        "published id map mismatch",
+    )
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+        meta = dict(db.execute("SELECT key,value FROM proj_meta").fetchall())
+        require(
+            meta.get("schema_version") == "5" and meta.get("state") == "READY",
+            "published database not ready",
+        )
+        count = db.execute("SELECT count(*) FROM proj_transactions WHERE flag!='P'").fetchone()[0]
+        require(count == len(set(ids.values())), "published transaction mismatch")
+
+
+def _remove_old_data(main, database, sources, old_hash):
+    _ensure_legacy_ledger(main)
+    _ensure_legacy_database(database)
+    require(digest(database) == old_hash, "inputs changed")
+    require(sources == source_files(main), "inputs changed")
+    root = main.parent.resolve()
+    ledger_targets = []
+    for path in sorted(sources, key=lambda p: str(p)):
+        require(not path.is_symlink() and path.is_file(), "invalid legacy source")
+        require(path.resolve().is_relative_to(root), "invalid legacy source")
+        ledger_targets.append(path)
+    db_targets = []
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = Path(str(database) + suffix)
+        if path.exists():
+            require(path.is_file() and not path.is_symlink(), "invalid legacy database file")
+            db_targets.append(path)
+    targets = ledger_targets + db_targets
+    token = uuid4().hex
+    staged = []
+    try:
+        for path in targets:
+            staged_path = path.with_name(f".{path.name}.beanmind-old-{token}")
+            require(not staged_path.exists(), "staging collision")
+            os.replace(path, staged_path)
+            staged.append((path, staged_path))
+    except Exception:
+        for original, staged_path in reversed(staged):
+            if staged_path.exists():
+                os.replace(staged_path, original)
+        raise
+    for _, staged_path in staged:
+        staged_path.unlink()
+    for directory in sorted(
+        {p.parent.resolve() for p in ledger_targets}, key=lambda p: len(p.parts), reverse=True
+    ):
+        current = directory
+        while current.is_relative_to(root):
+            try:
+                current.rmdir()
+            except OSError:
+                break
+            if current == root:
+                break
+            current = current.parent
+    return len(targets)
+
+
+def _validate_in_place_targets(main, database, output, backup_dir):
+    root = main.parent.resolve()
+    require(not database.is_symlink() and database.is_file(), "invalid legacy database")
+    require(not database.is_relative_to(output), "invalid cleanup target")
+    require(not output.is_relative_to(root), "invalid cleanup target")
+    backup_dir = backup_dir.resolve()
+    require(
+        not backup_dir.is_symlink() and not backup_dir.exists(),
+        "backup directory must be new",
+    )
+    require(backup_dir.parent.is_dir(), "backup parent missing")
+    require(
+        not backup_dir.is_relative_to(root)
+        and not backup_dir.is_relative_to(output)
+        and not output.is_relative_to(backup_dir),
+        "invalid backup location",
+    )
+
+
+def _verify_installed(ledger_root, database, id_map_path, base, ids):
+    require(
+        ledger_root.is_dir()
+        and not ledger_root.is_symlink()
+        and database.is_file()
+        and not database.is_symlink()
+        and id_map_path.is_file()
+        and not id_map_path.is_symlink(),
+        "published output incomplete",
+    )
+    require(load(ledger_root).currency == base, "published currency mismatch")
+    require(
+        json.loads(id_map_path.read_text(encoding="utf-8")) == ids,
+        "published id map mismatch",
+    )
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        meta = dict(db.execute("SELECT key,value FROM proj_meta").fetchall())
+        require(
+            meta.get("schema_version") == "5"
+            and meta.get("state") == "READY"
+            and meta.get("operating_currency") == base,
+            "published database not ready",
+        )
+        count = db.execute("SELECT count(*) FROM proj_transactions WHERE flag!='P'").fetchone()[0]
+        require(count == len(set(ids.values())), "published transaction mismatch")
+
+
+def _install_published(main, database, output, sources, base, ids):
+    ledger_root = main.parent
+    data_root = database.parent
+    token = uuid4().hex
+    old_ledger = ledger_root.with_name(f".{ledger_root.name}.beanmind-old-{token}")
+    require(not old_ledger.exists() and not old_ledger.is_symlink(), "staging collision")
+    id_map = data_root / "migration-id-map.json"
+    require(not id_map.is_symlink() and (not id_map.exists() or id_map.is_file()), "invalid id map")
+    old_idmap = (
+        id_map.with_name(f".{id_map.name}.beanmind-old-{token}") if id_map.exists() else None
+    )
+    require(old_idmap is None or not old_idmap.exists(), "staging collision")
+    source_paths = {source.resolve().relative_to(ledger_root.resolve()) for source in sources}
+    old_moves = []
+    new_moves = []
+    preserved = []
+    try:
+        os.replace(ledger_root, old_ledger)
+        old_moves.append((ledger_root, old_ledger))
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = Path(str(database) + suffix)
+            if not path.exists():
+                continue
+            require(path.is_file() and not path.is_symlink(), "invalid legacy database file")
+            staged = path.with_name(f".{path.name}.beanmind-old-{token}")
+            require(not staged.exists(), "staging collision")
+            os.replace(path, staged)
+            old_moves.append((path, staged))
+        if old_idmap is not None:
+            os.replace(id_map, old_idmap)
+            old_moves.append((id_map, old_idmap))
+        for src, dst in (
+            (output / "ledger", ledger_root),
+            (output / "beanmind.db", database),
+            (output / "migration-id-map.json", id_map),
+        ):
+            require(not dst.exists() and not dst.is_symlink(), "publish target exists")
+            os.replace(src, dst)
+            new_moves.append((src, dst))
+        _verify_installed(ledger_root, database, id_map, base, ids)
+        for item in sorted(old_ledger.rglob("*"), key=lambda p: str(p)):
+            if not (item.is_file() or item.is_symlink()):
+                continue
+            relative = item.relative_to(old_ledger)
+            if relative in source_paths:
+                continue
+            destination = ledger_root / relative
+            require(
+                not destination.exists() and not destination.is_symlink(),
+                "legacy file conflicts with v5 ledger",
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(item, destination)
+            preserved.append((item, destination))
+    except Exception:
+        for item, destination in reversed(preserved):
+            try:
+                if destination.exists() or destination.is_symlink():
+                    item.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(destination, item)
+            except OSError:
+                pass
+        for _, dst in reversed(new_moves):
+            try:
+                if dst.is_dir() and not dst.is_symlink():
+                    shutil.rmtree(dst)
+                elif dst.exists() or dst.is_symlink():
+                    dst.unlink()
+            except OSError:
+                pass
+        for original, staged in reversed(old_moves):
+            try:
+                if staged.exists() or staged.is_symlink():
+                    os.replace(staged, original)
+            except OSError:
+                pass
+        raise
+    removed = len(source_paths)
+    if old_ledger.exists():
+        shutil.rmtree(old_ledger)
+    for original, staged in old_moves:
+        if original == ledger_root:
+            continue
+        if staged.exists() or staged.is_symlink():
+            staged.unlink()
+            removed += 1
+    shutil.rmtree(output, ignore_errors=True)
+    return removed
+
+
+def migrate_in_place(main, database, backup_dir, allow_unmatched_executions=False):
+    """Migrate legacy data into the configured ledger/database paths with backup and rollback."""
+    main = main.resolve(strict=True)
+    database = database.resolve(strict=True)
+    require(main.is_file() and database.is_file(), "missing inputs")
+    ledger_root = main.parent
+    output = database.parent / f".beanmind-v5-publish-{uuid4().hex}"
+    require(not output.exists() and not output.is_symlink(), "staging collision")
+    _validate_in_place_targets(main, database, output, backup_dir)
+    _ensure_legacy_ledger(main)
+    _ensure_legacy_database(database)
+    old_hash = digest(database)
+    sources = source_files(main)
+    backup = backup_dir.resolve()
+    _backup_old(main, database, sources, backup)
+    try:
+        result = migrate(
+            main,
+            database,
+            output=output,
+            apply=True,
+            allow_unmatched_executions=allow_unmatched_executions,
+            remove_old=False,
+        )
+        require(
+            digest(database) == old_hash and sources == source_files(main),
+            "inputs changed",
+        )
+        base = load(output / "ledger").currency
+        ids = json.loads((output / "migration-id-map.json").read_text(encoding="utf-8"))
+        removed = _install_published(main, database, output, sources, base, ids)
+    except Exception:
+        if output.exists() and not output.is_symlink():
+            shutil.rmtree(output, ignore_errors=True)
+        raise
+    return dict(
+        mode="auto-apply",
+        transactions=result["transactions"],
+        projection=result["projection"],
+        drift=result["drift"],
+        removed_old_files=removed,
+        backup_dir=str(backup),
+    )
+
+
+def migrate(
+    main,
+    database,
+    output=None,
+    apply=False,
+    allow_unmatched_executions=False,
+    remove_old=False,
+    backup_dir=None,
+):
     main = main.resolve(strict=True)
     database = database.resolve(strict=True)
     require(main.is_file() and database.is_file(), "missing inputs")
@@ -459,6 +852,12 @@ def migrate(main, database, output=None, apply=False, allow_unmatched_executions
         )
         if apply:
             parent = output.parent
+    require(not backup_dir or remove_old, "backup-dir requires remove-old")
+    require(not remove_old or apply, "remove-old requires apply")
+    if remove_old:
+        _validate_cleanup_targets(main, database, output, backup_dir)
+        _ensure_legacy_ledger(main)
+        _ensure_legacy_database(database)
     wal = Path(str(database) + "-wal")
     require(not wal.exists() or not wal.stat().st_size, "nonempty WAL")
     old_hash = digest(database)
@@ -513,14 +912,26 @@ def migrate(main, database, output=None, apply=False, allow_unmatched_executions
             engine.dispose()
         require(not wal.exists() or not wal.stat().st_size, "WAL appeared")
         require(old_hash == digest(database) and sources == source_files(main), "inputs changed")
+        backup = None
         if apply:
             require(not output.exists() and not output.is_symlink(), "output changed")
-            target.rename(output)
+            if remove_old and backup_dir is not None:
+                backup = backup_dir.resolve()
+                _backup_old(main, database, sources, backup)
+            try:
+                target.rename(output)
+            except Exception:
+                if backup is not None:
+                    shutil.rmtree(backup, ignore_errors=True)
+                raise
+            _verify_published(output, base, ids)
+        removed = _remove_old_data(main, database, sources, old_hash) if remove_old else 0
         return dict(
             mode="apply" if apply else "dry-run",
             transactions=len(ids),
             projection=status["state"],
             drift=status["drift"],
+            removed_old_files=removed,
         )
 
 
@@ -535,6 +946,16 @@ def cli():
         action="store_true",
         help="Archive historical recurring_executions whose legacy transaction_id is absent from the ledger.",
     )
+    p.add_argument(
+        "--remove-old",
+        action="store_true",
+        help="Delete legacy ledger source files and legacy database only after the new output is published and verified.",
+    )
+    p.add_argument(
+        "--backup-dir",
+        type=Path,
+        help="With --remove-old: copy legacy data into this new directory and verify it before deletion.",
+    )
     args = p.parse_args()
     try:
         print(
@@ -545,6 +966,8 @@ def cli():
                     args.output_dir,
                     args.apply,
                     allow_unmatched_executions=args.allow_unmatched_executions,
+                    remove_old=args.remove_old,
+                    backup_dir=args.backup_dir,
                 )
             )
         )

@@ -1,7 +1,7 @@
 """BeanMind 5.0 可执行架构与治理不变量守卫。
 
 强制校验：绝对零 float、绝对零 AI/LLM 依赖、单一账本写入口、严格分层隔离、
-SQLite v5 零浮点列、公共配置白名单、跨端 5.0.0 版本一致与标准 Beancount 语法合法性。
+SQLite v5 零浮点列、公共配置白名单、单一版本来源跨端一致与标准 Beancount 语法合法性。
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from backend.persistence.schema import SCHEMA
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_ROOT = REPO_ROOT / "backend"
 
-# BeanMind 5.0 已清零历史 float 财务运算债务：白名单必须为空
+# 财务运算零 float 守卫：白名单必须为空
 LEGACY_FLOAT_CALL_ALLOWLIST: dict[str, int] = {}
 
 FORBIDDEN_AI_MODULES = (
@@ -270,33 +270,35 @@ def test_run_tests_script_enforces_isolation() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. 跨端 5.0.0 版本一致与合成账本原生语法守卫
+# 4. 单一版本来源（pyproject.toml）与合成账本原生语法守卫
 # ---------------------------------------------------------------------------
 
-def test_app_version_is_consistent_across_backend_and_frontend(tmp_path: Path) -> None:
+def test_app_version_is_read_from_single_source(tmp_path: Path) -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    source_version = pyproject["project"]["version"]
     pkg = json.loads((REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+    api_src = (BACKEND_ROOT / "api" / "v5.py").read_text(encoding="utf-8")
+    app_vue = (REPO_ROOT / "frontend" / "src" / "v5" / "App.vue").read_text(encoding="utf-8")
     health_vue = (REPO_ROOT / "frontend" / "src" / "v5" / "HealthPage.vue").read_text(
         encoding="utf-8"
     )
-    match = re.search(r"appVersion\s*=\s*['\"]([^'\"]+)['\"]", health_vue)
-    assert match is not None, "HealthPage.vue missing appVersion"
 
     root = tmp_path / "ledger"
     proj = Projection(root, open_database(tmp_path / "v5.db"))
     app = create_app(root, proj)
-    api_version = TestClient(app).get("/api").json()["version"]
+    client = TestClient(app)
+    api_version = client.get("/api").json()["version"]
+    config_version = client.get("/api/config").json()["version"]
 
-    versions = {
-        "pyproject.toml": pyproject["project"]["version"],
-        "backend.api.v5.APP_VERSION": APP_VERSION,
-        "FastAPI.version": app.version,
-        "GET /api": api_version,
-        "frontend/package.json": pkg["version"],
-        "HealthPage.vue": match.group(1),
-    }
-    assert len(set(versions.values())) == 1, f"Version drift detected: {versions}"
-    assert APP_VERSION == "5.0.0"
+    assert APP_VERSION == source_version
+    assert app.version == source_version
+    assert api_version == source_version
+    assert config_version == source_version
+    assert not re.search(r"APP_VERSION\s*=\s*['\"]", api_src)
+    assert "version" not in pkg
+    assert "fetch('/api/config'" in app_vue
+    assert not re.search(r"appVersion\s*=\s*['\"]", health_vue)
+    assert "shell?.appVersion" in health_vue
 
 
 def test_synthetic_empty_and_chinese_mapped_tag_ledger_pass_beancount_validation(tmp_path: Path) -> None:

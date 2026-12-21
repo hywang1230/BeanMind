@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import indexHtml from '../index.html?raw'
-import pkgJson from '../package.json?raw'
 import viteConfigSrc from '../vite.config.ts?raw'
 import routerSrc from './v5/router.ts?raw'
+import appSrc from './v5/App.vue?raw'
 import healthSrc from './v5/HealthPage.vue?raw'
+import shellSrc from './v5/shell.ts?raw'
 
 const allSources = import.meta.glob(
   ['./**/*.ts', './**/*.vue', '!./**/*.test.ts', '!./test/**', '!./**/__tests__/**'],
@@ -50,10 +53,20 @@ describe('Frontend v5 architecture invariants', () => {
     expect(viteConfigSrc).not.toMatch(/backgroundSync/i)
   })
 
-  it('keeps frontend version aligned at 5.0.0', () => {
-    const pkg = JSON.parse(pkgJson)
-    expect(pkg.version).toBe('5.0.0')
-    expect(healthSrc).toContain("appVersion = '5.0.0'")
+  it('reads the displayed version from the backend config endpoint without hardcoding', () => {
+    const pyproject = readFileSync(resolve(process.cwd(), '../pyproject.toml'), 'utf8')
+    const version = /^version\s*=\s*"([^"]+)"/m.exec(pyproject)?.[1]
+    expect(version).toBeTruthy()
+    expect(JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')).version).toBeUndefined()
+    expect(appSrc).toContain("fetch('/api/config'")
+    expect(appSrc).toContain('v{{ appVersion }}')
+    expect(shellSrc).toContain('appVersion: Ref<string>')
+    expect(healthSrc).toContain('shell?.appVersion')
+    expect(healthSrc).not.toMatch(/appVersion\s*=\s*['"]/)
+    const offenders = Object.entries(allSources)
+      .filter(([, content]) => version && content.includes(version))
+      .map(([file]) => file)
+    expect(offenders).toEqual([])
   })
 
   it('uses AppleSelect instead of native select controls in v5', () => {

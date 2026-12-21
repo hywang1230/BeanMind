@@ -1,9 +1,11 @@
 import { createPinia } from 'pinia'
+import { ref } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import HealthPage from './HealthPage.vue'
 import ReconcileWorkbenchPage from './ReconcileWorkbenchPage.vue'
 import { usePreferences } from './preferences'
+import { SHELL_KEY } from './shell'
 
 enableAutoUnmount(afterEach)
 afterEach(() => {
@@ -86,8 +88,14 @@ describe('HealthPage', () => {
     })
     vi.stubGlobal('fetch', fetch)
     const pinia = createPinia()
-    const page = mount(HealthPage, { global: { plugins: [pinia] } })
+    const page = mount(HealthPage, {
+      global: {
+        plugins: [pinia],
+        provide: { [SHELL_KEY]: { appVersion: ref('9.9.9'), ledgerTick: ref(0) } },
+      },
+    })
     await flushPromises()
+    expect(page.text()).toContain('BeanMind v9.9.9')
     expect(page.text()).toContain('DIRTY')
     expect(page.text()).toContain('漂移文件：1')
 

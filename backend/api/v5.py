@@ -1,4 +1,4 @@
-"""Isolated app factory. No implicit data directory, environment or 4.x startup."""
+"""Isolated app factory. No implicit data directory or environment startup."""
 
 from contextlib import asynccontextmanager
 from datetime import date
@@ -28,9 +28,7 @@ from backend.ledger.loader_adapter import InvalidLedger, load
 from backend.persistence.projection import Projection, RebuildFailed
 from backend.services.v5_bootstrap import bootstrap, templates
 from backend.services.v5_summary import ProjectionDirty, summary
-
-
-APP_VERSION = "5.0.0"
+from backend.version import APP_VERSION
 
 
 class ApiRootResponse(BaseModel):

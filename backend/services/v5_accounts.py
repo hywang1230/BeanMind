@@ -139,7 +139,7 @@ def _metadata(root, previous, fields, currencies, precision):
         ):
             raise ValueError("Invalid credit amount")
         formatted = f"{amount:f} {code}"
-    # Store an Amount, also accepting legacy separate number/currency metadata on input.
+    # Persist one Amount metadata value; the API keeps limit and currency as separate fields.
     if "credit_limit" in fields or "credit_limit_currency" in fields:
         fields["credit_limit"] = formatted
         fields["credit_limit_currency"] = None

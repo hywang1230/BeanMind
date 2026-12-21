@@ -164,7 +164,7 @@ def test_three_statements_multicurrency_fx_diff_and_dirty_guard(tmp_path):
     ).json()
     assert tb_orig["fx_translation_diff"] is None
 
-    # DIRTY blocks statements (unlike 4.x!)
+    # DIRTY blocks statements
     proj.dirty()
     assert (
         client.get(
@@ -176,7 +176,7 @@ def test_three_statements_multicurrency_fx_diff_and_dirty_guard(tmp_path):
     assert client.post("/api/v1/system/projection/rebuild").status_code == 200
 
 
-def test_fx_conversion_and_legacy_subcent_postings_quantized_to_currency_precision(tmp_path):
+def test_fx_conversion_and_high_precision_postings_quantized_to_currency_precision(tmp_path):
     client, root, _ = _setup(tmp_path, currency="CNY")
     assert (
         client.post(
@@ -186,7 +186,7 @@ def test_fx_conversion_and_legacy_subcent_postings_quantized_to_currency_precisi
         ).status_code
         == 200
     )
-    # 4-decimal FX rate + inverse rate + legacy 14-decimal historical posting must serialize cleanly to <=2 decimals
+    # 4-decimal FX rate + inverse rate + high-precision historical posting must serialize cleanly to <=2 decimals
     assert (
         client.post(
             "/api/v1/exchange-rates",
@@ -210,11 +210,11 @@ def test_fx_conversion_and_legacy_subcent_postings_quantized_to_currency_precisi
         ).status_code
         == 200
     )
-    # Simulate a legacy 4.x 14-decimal posting already sitting in the ledger file
+    # Simulate a high-precision posting already present in the ledger file
     shard = root / "transactions" / "2026" / "12.bean"
     shard.write_text(
         shard.read_text(encoding="utf-8")
-        + '\n2026-12-03 * "历史遗留"\n  bm_id: "01947c1a-8b20-7000-8000-000000000099"\n  Expenses:Food 100.70300000000001 CNY\n  Assets:Bank:Savings -100.70300000000001 CNY\n',
+        + '\n2026-12-03 * "高精度历史交易"\n  bm_id: "01947c1a-8b20-7000-8000-000000000099"\n  Expenses:Food 100.70300000000001 CNY\n  Assets:Bank:Savings -100.70300000000001 CNY\n',
         encoding="utf-8",
     )
     assert client.post("/api/v1/system/projection/rebuild").status_code == 200

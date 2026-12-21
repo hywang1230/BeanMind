@@ -89,6 +89,21 @@ uv run python scripts/migrate_v5.py \
 
 脚本会逐笔校验 128 位 `Decimal` 财务等价性、重建投影并核验 `state=READY` 与 `drift=0`，全部通过后才会原子发布到 `--output-dir`。
 
+3. **校验通过后清理旧数据（可选）**：
+
+```bash
+uv run python scripts/migrate_v5.py \
+  --ledger /外部备份目录/ledger-v4/main.beancount \
+  --database /外部备份目录/beanmind-v4.db \
+  --output-dir /临时输出目录/v5 \
+  --backup-dir /外部备份目录/v4-safety-backup \
+  --apply --remove-old
+```
+
+只有新目录发布并再次校验通过（v5 账本可加载、`schema_version=5`、`state=READY`、`migration-id-map.json` 一致）后，才会删除旧数据库（含 `-wal`/`-shm`/`-journal`）与旧账本源文件；旧账本目录中未被引用的其他文件会保留。指定 `--backup-dir` 时，删除前会复制旧数据并逐文件校验 SHA-256，备份目录必须不存在且位于旧账本目录和输出目录之外。
+
+`--remove-old` 必须与 `--apply` 同时使用，dry-run 永远不会删除旧数据。迁移、校验或备份失败时会保留旧数据；发布前失败不会产生新目录，修正后可直接重试，清理阶段失败会回滚已暂存的旧文件。
+
 ## 验证
 
 ```bash

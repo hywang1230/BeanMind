@@ -168,9 +168,9 @@ def test_missing_id_blocks_rebuild(projection):
 
 
 def test_existing_database_untouched(tmp_path):
-    path = tmp_path / "old.db"
+    path = tmp_path / "existing.db"
     db = sqlite3.connect(path)
-    db.execute("CREATE TABLE legacy(id TEXT)")
+    db.execute("CREATE TABLE unrelated(id TEXT)")
     db.close()
     before = path.read_bytes()
     with pytest.raises(ValueError):

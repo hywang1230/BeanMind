@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -215,3 +216,90 @@ def test_bad_native_tag_rejected_before_migration(old):
     with pytest.raises(ValueError, match="invalid source"):
         migrate(*old, apply=True)
     assert not target.exists()
+
+
+def test_remove_old_requires_apply_and_valid_backup(old):
+    main, db, target = old
+    with pytest.raises(ValueError, match="remove-old requires apply"):
+        migrate(*old, remove_old=True)
+    with pytest.raises(ValueError, match="backup-dir requires remove-old"):
+        migrate(*old, apply=True, backup_dir=target.parent / "unused-backup")
+    with pytest.raises(ValueError, match="invalid backup location"):
+        migrate(
+            *old,
+            apply=True,
+            remove_old=True,
+            backup_dir=main.parent / "backup-inside-ledger",
+        )
+    assert main.exists() and db.exists() and not target.exists()
+
+
+def test_remove_old_after_publish_keeps_unrelated_and_backup(old, tmp_path):
+    main, db, target = old
+    ledger_root = main.parent
+    unrelated = ledger_root / "notes.txt"
+    unrelated.write_text("keep-me", encoding="utf-8")
+    relative_bytes = {
+        p.relative_to(ledger_root): p.read_bytes()
+        for p in ledger_root.rglob("*")
+        if p.is_file() and p != unrelated
+    }
+    db_bytes = db.read_bytes()
+    backup = tmp_path / "backup-old"
+    result = migrate(main, db, target, apply=True, remove_old=True, backup_dir=backup)
+    assert result["removed_old_files"] >= 4
+    assert not main.exists() and not db.exists()
+    assert unrelated.read_text(encoding="utf-8") == "keep-me"
+    bean_check(target / "ledger")
+    for relative, content in relative_bytes.items():
+        assert (backup / "ledger" / relative).read_bytes() == content
+    assert (backup / db.name).read_bytes() == db_bytes
+
+
+def test_remove_old_failure_keeps_old_and_retry_succeeds(old, monkeypatch):
+    import scripts.migrate_v5 as script
+
+    main, db, target = old
+    original = script.convert
+
+    def corrupt(*args):
+        files, ids = original(*args)
+        key = "transactions/2025/01.bean"
+        files[key] = files[key].replace("50 CNY", "50.00001 CNY")
+        return files, ids
+
+    monkeypatch.setattr(script, "convert", corrupt)
+    backup = target.parent / "retry-backup"
+    with pytest.raises(ValueError, match="financial mismatch"):
+        migrate(main, db, target, apply=True, remove_old=True, backup_dir=backup)
+    assert main.exists() and db.exists() and not target.exists()
+    assert not backup.exists()
+    monkeypatch.setattr(script, "convert", original)
+    result = migrate(main, db, target, apply=True, remove_old=True, backup_dir=backup)
+    assert result["removed_old_files"] >= 4
+    assert not main.exists() and not db.exists()
+    assert target.exists() and backup.exists()
+
+
+def test_remove_old_rename_failure_restores_old_data(old, monkeypatch):
+    import scripts.migrate_v5 as script
+
+    main, db, target = old
+    real_replace = os.replace
+    cleanup_calls = 0
+
+    def flaky(src, dst):
+        nonlocal cleanup_calls
+        if ".beanmind-old-" in Path(dst).name:
+            cleanup_calls += 1
+            if cleanup_calls == 2:
+                raise OSError("disk error")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(script.os, "replace", flaky)
+    with pytest.raises(OSError, match="disk error"):
+        migrate(main, db, target, apply=True, remove_old=True)
+    assert main.exists() and db.exists()
+    assert not list(main.parent.rglob(".*.beanmind-old-*"))
+    assert not list(db.parent.glob(".*beanmind-old-*"))
+    assert target.exists()

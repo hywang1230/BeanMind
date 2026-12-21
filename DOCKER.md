@@ -120,4 +120,6 @@ docker compose run --rm --entrypoint python beanmind \
   --apply
 ```
 
-验证输出为 `projection: "READY", drift: 0` 后，用 `/home/app/project/data/v5-migrated/{ledger,beanmind.db}` 替换原 `./data/{ledger,beanmind.db}` 并执行 `docker compose up -d`。
+验证输出为 `projection: "READY", drift: 0` 后，可手动用 `/home/app/project/data/v5-migrated/{ledger,beanmind.db}` 替换原 `./data/{ledger,beanmind.db}` 并执行 `docker compose up -d`。
+
+如需在迁移成功后自动删除旧数据，可追加 `--backup-dir /home/app/project/data/v4-safety-backup --remove-old`：脚本会在新目录发布并复检通过后，逐文件校验备份再删除旧数据库（含 sidecar 文件）与旧账本源文件；旧账本目录中的其他未引用文件会保留，任何失败都会保留旧数据且不会删除备份。

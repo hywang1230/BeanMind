@@ -2,6 +2,7 @@ import type { InjectionKey, Ref } from 'vue'
 import type { TemplateRecord } from './transactions'
 
 export type ShellContext = {
+  appVersion: Ref<string>
   templates: Ref<TemplateRecord[]>
   ledgerTick: Ref<number>
   lastNotice: Ref<string>

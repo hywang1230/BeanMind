@@ -39,6 +39,7 @@ const router = useRouter()
 const route = useRoute()
 const prefs = usePreferences()
 const status = ref<'loading' | 'empty' | 'active' | 'error'>('loading')
+const appVersion = ref('')
 const currency = ref<string | null>(null)
 const projectionState = ref<'READY' | 'DIRTY'>('READY')
 const openReimbCount = ref(0)
@@ -171,6 +172,7 @@ function onTransactionSaved() {
 }
 
 provide(SHELL_KEY, {
+  appVersion,
   templates,
   ledgerTick,
   lastNotice,
@@ -185,6 +187,15 @@ provide(SHELL_KEY, {
 watch(ledgerTick, () => {
   if (status.value === 'active') reloadShellBadges()
 })
+
+async function loadAppVersion() {
+  try {
+    const res = await fetch('/api/config', { cache: 'no-store' })
+    if (!res.ok) return
+    const data = await res.json()
+    if (typeof data.version === 'string' && data.version) appVersion.value = data.version
+  } catch { /* ignore */ }
+}
 
 async function refresh() {
   status.value = 'loading'
@@ -242,6 +253,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  loadAppVersion()
   refresh()
   window.addEventListener('keydown', onGlobalKeydown)
 })
@@ -256,6 +268,7 @@ onBeforeUnmount(() => {
       <header class="setup-topbar">
         <div class="brand-logo"><span class="brand-mark">B</span><span>BeanMind</span></div>
         <div class="flex items-center gap-1">
+          <span v-if="appVersion" class="version-tag">v{{ appVersion }}</span>
           <button class="icon-action" :aria-label="prefs.hidden ? '显示金额' : '隐藏金额'" @click="prefs.hidden = !prefs.hidden">
             <component :is="prefs.hidden ? EyeOff : Eye" :size="18" />
           </button>
@@ -318,6 +331,7 @@ onBeforeUnmount(() => {
 
         <div class="sidebar-foot">
           <strong>经营币种：{{ operatingCurrencyName }}（{{ operatingCurrency }}）</strong>
+          <span v-if="appVersion" class="sidebar-version">BeanMind v{{ appVersion }}</span>
         </div>
       </aside>
 
@@ -346,6 +360,7 @@ onBeforeUnmount(() => {
             <button class="primary top-record" :disabled="locked" @click="openComposer(null)">
               <Plus :size="16" />记一笔
             </button>
+            <span v-if="appVersion" class="version-tag topbar-version">v{{ appVersion }}</span>
           </div>
         </header>
 
@@ -424,6 +439,7 @@ onBeforeUnmount(() => {
               <small>{{ link.sub }}</small>
             </button>
           </div>
+          <p v-if="appVersion" class="more-version">BeanMind v{{ appVersion }}</p>
         </DialogContent>
       </DialogRoot>
     </div>

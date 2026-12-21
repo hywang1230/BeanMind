@@ -24,8 +24,8 @@ type HealthReport = {
   }[]
 }
 
-const appVersion = '5.0.0'
 const shell = inject(SHELL_KEY, null)
+const appVersion = shell?.appVersion ?? ref('')
 const health = ref<HealthReport | null>(null)
 const loading = ref(false)
 const busy = ref(false)
@@ -91,7 +91,7 @@ onMounted(loadHealth)
 <template>
   <section class="health-page">
     <header class="v5-toolbar">
-      <p class="v5-subline">BeanMind v{{ appVersion }} · bean-check 体检 · 四合一投影运维 · DIRTY 态仍可用</p>
+      <p class="v5-subline">BeanMind<template v-if="appVersion"> v{{ appVersion }}</template> · bean-check 体检 · 四合一投影运维 · DIRTY 态仍可用</p>
       <div class="ops-bar">
         <button type="button" class="secondary-btn" :disabled="busy" @click="loadHealth"><Activity :size="15" />刷新状态</button>
         <button type="button" class="secondary-btn" :disabled="busy" @click="checkDrift">检查一致性</button>
