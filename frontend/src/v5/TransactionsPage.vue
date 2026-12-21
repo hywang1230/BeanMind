@@ -10,6 +10,8 @@ import { useOperation } from './useOperation'
 import {
   TX_KIND_LABELS,
   txAccountsSummary,
+  txMemoParts,
+  txMemoText,
   txPrimaryAmount,
   type TemplateRecord,
   type TransactionListResponse,
@@ -118,18 +120,6 @@ function txIconComponent(kind: string) {
   if (kind === 'transfer') return ArrowLeftRight
   if (kind.startsWith('reimb')) return Briefcase
   return ShoppingBag
-}
-
-function txMemoParts(tx: TransactionView): { primary: string; secondary: string } {
-  const payee = tx.payee?.trim() ?? ''
-  const narration = tx.narration?.trim() ?? ''
-  if (payee && narration) return { primary: payee, secondary: narration }
-  return { primary: payee || narration, secondary: '' }
-}
-
-function txMemoText(tx: TransactionView): string {
-  const { primary, secondary } = txMemoParts(tx)
-  return secondary ? `${primary} · ${secondary}` : primary
 }
 
 const groupedByDate = computed(() => {
