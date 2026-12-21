@@ -343,18 +343,18 @@ function barPct(val: string | null): string {
 </template>
 
 <style scoped>
-.reports-page { display: grid; gap: 14px; }
+.reports-page { display: grid; gap: 18px; }
 .controls, .stmt-bar, .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .month-pick { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.month-pick input { min-height: 36px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 4px 9px; border-radius: var(--radius-md); font-size: 13px; }
+.month-pick input { min-height: 38px; border: 1px solid var(--line); background: var(--subtle); color: var(--ink); padding: 4px 9px; border-radius: var(--radius-md); font-size: 13px; }
 .warn-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 11px 14px; border-radius: var(--radius-md); background: var(--warn-soft); color: var(--warn); font-size: 13px; }
-.section-card { display: grid; gap: 12px; align-content: start; }
+.section-card { display: grid; gap: 14px; align-content: start; }
 .chart-legend { display: flex; gap: 10px; font-size: 12px; font-weight: 600; }
 .bar-chart { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; height: 152px; padding-top: 10px; }
 .bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; height: 100%; }
 .bar-pair { display: flex; align-items: flex-end; justify-content: center; gap: 4px; height: 116px; width: 100%; }
-.bar-in { width: 14px; border-radius: 4px 4px 0 0; background: var(--income); opacity: .78; }
-.bar-out { width: 14px; border-radius: 4px 4px 0 0; background: var(--expense); opacity: .84; }
+.bar-in { width: 16px; border-radius: 6px 6px 0 0; background: var(--income); opacity: .82; }
+.bar-out { width: 16px; border-radius: 6px 6px 0 0; background: var(--expense); opacity: .84; }
 .bar-lbl { font-size: 11.5px; color: var(--muted-2); }
 .trend-summary-list { border-top: 1px solid var(--line); padding-top: 6px; }
 .trend-mini-row { padding: 7px 0; font-size: 12px; flex-wrap: wrap; }
@@ -366,7 +366,7 @@ function barPct(val: string | null): string {
 .cal-blank { min-height: 48px; }
 .cal-cell { padding: 6px 4px; border-radius: 7px; border: 1px solid transparent; background: var(--subtle); min-height: 48px; display: grid; align-content: space-between; text-align: center; }
 .cal-cell.pos { background: var(--income-soft); }
-.cal-cell.neg { background: rgba(220, 38, 38, 0.11); }
+.cal-cell.neg { background: rgba(223, 98, 92, 0.15); }
 .cal-cell.miss { background: var(--warn-soft); }
 .cal-cell.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .cal-day { font-size: 11.5px; color: var(--ink); font-weight: 600; }
@@ -374,7 +374,7 @@ function barPct(val: string | null): string {
 .cal-cell.pos .cal-val { color: var(--income); }
 .cal-cell.neg .cal-val { color: var(--expense); }
 .cal-cell.miss .cal-val { color: var(--warn); }
-.stmt-card { padding: 0; overflow: hidden; }
+.stmt-card { padding: 0; overflow: hidden; box-shadow: var(--shadow-sm); }
 .sec-head { padding: 12px 16px; background: var(--subtle); border-bottom: 1px solid var(--line); }
 .stmt-rows li { border-top: 1px solid var(--line); }
 .stmt-rows li:first-child { border-top: none; }
@@ -385,5 +385,16 @@ function barPct(val: string | null): string {
 .val-col { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-weight: 700; font-size: 13.5px; }
 .orig-totals { display: flex; gap: 10px; flex-wrap: wrap; }
 .fx-diff-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px; font-size: 13.5px; }
-.muted { color: var(--muted); font-size: 13px; margin: 0; }
+@media(max-width:767px) {
+  .reports-page .v5-toolbar { align-items:stretch; }
+  .reports-page .seg-tabs { width:100%; }
+  .reports-page .seg-tabs button { flex:1; }
+  .month-pick input { font-size:16px; min-height:44px; }
+  .cal-grid { gap:3px; }
+  .cal-cell { min-height:46px; padding:5px 2px; border-radius:6px; }
+  .cal-day { font-size:11px; }
+  .cal-val { font-size:9.5px; }
+  .stmt-row-btn { padding:11px 12px; gap:8px; }
+  .val-col { font-size:13px; }
+}
 </style>

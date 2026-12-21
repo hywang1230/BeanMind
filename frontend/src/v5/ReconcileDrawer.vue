@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, Eye, Scale, X } from 'lucide-vue-next'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { isValidAmount, isZero } from '../utils/decimal'
-import type { Account } from './accounts'
+import { accountSelectOptions, type Account } from './accounts'
+import AppleSelect from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import { usePreferences } from './preferences'
 import { useOperation } from './useOperation'
@@ -54,6 +55,8 @@ const adjustCandidates = computed(() =>
 const padCandidates = computed(() =>
   props.allAccounts.filter(a => a.active && a.name.startsWith('Equity:')),
 )
+const adjustOptions = computed(() => accountSelectOptions(adjustCandidates.value))
+const padOptions = computed(() => accountSelectOptions(padCandidates.value))
 const chosenAffectsBudget = computed(() => adjustmentAccount.value.startsWith('Expenses:'))
 const hasDiff = computed(() => preview.value?.diff !== null && preview.value?.diff !== undefined && !isZero(preview.value.diff))
 const canAssertOnly = computed(() =>
@@ -115,6 +118,13 @@ function submitReconcile(strategy: 'assert_only' | 'explicit_adjustment' | 'pad_
 function close() {
   if (locked.value) return
   emit('close')
+}
+
+function togglePad() {
+  showPad.value = !showPad.value
+  if (showPad.value && !padCandidates.value.some(a => a.name === adjustmentAccount.value)) {
+    adjustmentAccount.value = padCandidates.value[0]?.name ?? ''
+  }
 }
 </script>
 
@@ -178,12 +188,10 @@ function close() {
 
             <div class="adjust-box">
               <strong>2. 确认无法查明：记录显式固定金额调整 + 断言</strong>
-              <label class="field">
+              <div class="field">
                 <span>调整对手科目</span>
-                <select v-model="adjustmentAccount" aria-label="调整对手科目">
-                  <option v-for="a in adjustCandidates" :key="a.name" :value="a.name">{{ a.alias }} ({{ a.name }})</option>
-                </select>
-              </label>
+                <AppleSelect v-model="adjustmentAccount" aria-label="调整对手科目" placeholder="选择对手科目" :options="adjustOptions" :disabled="locked" />
+              </div>
               <p class="muted">
                 {{ chosenAffectsBudget ? '提示：所选为支出科目，该调整额将计入当月消费与预算。' : '提示：所选为权益科目，不计入当月消费与预算。' }}
               </p>
@@ -202,18 +210,16 @@ function close() {
             </div>
 
             <div class="pad-section">
-              <button type="button" class="more-toggle" :aria-expanded="showPad" @click="showPad = !showPad">
+              <button type="button" class="more-toggle" :aria-expanded="showPad" @click="togglePad">
                 <component :is="showPad ? ChevronDown : ChevronRight" :size="15" />
                 3. 高级选项：pad 动态平账（仅建议期初或进阶用户）
               </button>
               <div v-if="showPad" class="pad-box">
                 <p class="warn-text">注意：pad 会随历史交易变动动态重算金额，补录旧交易可能触发 Unused Pad 校验错误并引发全量校验。</p>
-                <label class="field">
+                <div class="field">
                   <span>Pad 对手权益科目</span>
-                  <select v-model="adjustmentAccount" aria-label="Pad 对手科目">
-                    <option v-for="a in padCandidates" :key="a.name" :value="a.name">{{ a.alias }} ({{ a.name }})</option>
-                  </select>
-                </label>
+                  <AppleSelect v-model="adjustmentAccount" aria-label="Pad 对手科目" placeholder="选择权益科目" :options="padOptions" :disabled="locked" />
+                </div>
                 <label class="check-line"><input v-model="confirmPad" type="checkbox" />我了解 pad 动态联动风险并确认写入</label>
                 <button
                   type="button"
@@ -251,7 +257,7 @@ function close() {
 .body, .fields, .diff-actions, .adjust-box, .pad-box { display:grid; gap:12px; min-width:0; }
 .row-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 .field { display:grid; gap:5px; font-size:13px; color:var(--muted); }
-.field input, .field select { min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; }
+.field input { min-height:40px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
 .summary-card, .adjust-box, .pad-box { padding:12px; border-radius:12px; background:var(--bg); border:1px solid var(--line); }
 .stat-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
 .stat-grid small { display:block; font-size:12px; color:var(--muted); margin-left:0; }
@@ -260,11 +266,14 @@ function close() {
 .diff-actions h3 { margin:0; font-size:14px; }
 .secondary-btn { border:1px solid var(--line); background:var(--surface); color:var(--ink); justify-content:flex-start; }
 .more-toggle { justify-content:flex-start; font-size:13px; color:var(--muted); padding:4px 0; min-height:34px; }
-.warn-text { font-size:12px; color:#92400e; background:#fef3c7; padding:8px 10px; border-radius:8px; margin:0; }
+.warn-text { font-size:12px; color:var(--warn); background:var(--warn-soft); padding:8px 10px; border-radius:8px; margin:0; }
 .check-line { display:flex; align-items:center; gap:6px; font-size:13px; }
 .alert-box { padding:12px; background:var(--bg); border:1px solid var(--line); border-radius:12px; font-size:13px; color:var(--muted); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 @media(max-width:767px) {
-  .v5-rec-drawer { top:auto; width:100%; max-height:92dvh; border-left:none; border-radius:20px 20px 0 0; padding:14px 16px max(18px,env(safe-area-inset-bottom)); }
-  .field input, .field select { font-size:16px; }
+  .v5-rec-drawer { top:auto; width:100%; max-height:92dvh; border-left:none; border-radius:24px 24px 0 0; padding:14px 16px max(18px,env(safe-area-inset-bottom)); }
+  .v5-rec-drawer::before { content:''; width:42px; height:5px; border-radius:999px; background:var(--line-strong); margin:0 auto 4px; }
+  .field input { font-size:16px; min-height:44px; }
+  .stat-grid { gap:6px; }
+  .stat-grid :deep(.money) { font-size:13px; white-space:nowrap; }
 }
 </style>

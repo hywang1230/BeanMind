@@ -161,15 +161,40 @@ describe('TransactionComposer', () => {
     const { fetch } = await mountComposer([coffeeTpl], coffeeTpl)
     const amountInput = document.body.querySelector('input[aria-label="金额"]') as HTMLInputElement
     expect(amountInput.value).toBe('32.00')
+    expect(document.body.querySelectorAll('select')).toHaveLength(0)
+
+    const openOptions = async (label: string) => {
+      const trigger = document.body.querySelector(`[role="combobox"][aria-label="${label}"]`) as HTMLButtonElement
+      trigger.click()
+      await flushPromises()
+      return [...document.body.querySelectorAll('[role="option"]')].map(o => ({
+        label: o.querySelector('strong')?.textContent ?? '',
+        hint: o.querySelector('small')?.textContent ?? '',
+      }))
+    }
+    const closePicker = async (label: string) => {
+      const trigger = document.body.querySelector(`[role="combobox"][aria-label="${label}"]`) as HTMLButtonElement
+      trigger.click()
+      await flushPromises()
+    }
+
+    const categoryOptions = await openOptions('分类')
+    expect(categoryOptions).toContainEqual({ label: '餐饮', hint: '支出 · Food' })
+    await closePicker('分类')
+    const fundingOptions = await openOptions('资金账户')
+    expect(fundingOptions).toContainEqual({ label: '工资卡', hint: '银行存款 · Savings' })
+    await closePicker('资金账户')
+    expect((document.body.querySelector('[role="combobox"][aria-label="资金账户"]')?.textContent) ?? '').toContain('工资卡')
 
     // Switch to transfer mode -> auto-detects CNY -> USD cross currency
     const transferTab = [...document.body.querySelectorAll('[role="tab"]')].find(b => b.textContent === '转账') as HTMLButtonElement
     transferTab.click()
     await flushPromises()
 
-    const feeOptions = [...document.body.querySelectorAll('select[aria-label="手续费科目"] option')].map(o => o.textContent)
-    expect(feeOptions).toContain('汇款费')
-    expect(feeOptions).not.toContain('美元费')
+    const feeOptions = await openOptions('手续费科目')
+    expect(feeOptions).toContainEqual({ label: '汇款费', hint: '支出 · Fees · Wire' })
+    expect(feeOptions).not.toContainEqual({ label: '美元费', hint: '支出 · Fees · USDOnly' })
+    await closePicker('手续费科目')
 
     const srcAmt = document.body.querySelector('input[aria-label="金额"]') as HTMLInputElement
     srcAmt.value = '720'
@@ -180,9 +205,10 @@ describe('TransactionComposer', () => {
     const feeAmt = document.body.querySelector('input[aria-label="手续费金额"]') as HTMLInputElement
     feeAmt.value = '15'
     feeAmt.dispatchEvent(new Event('input'))
-    const feeSel = document.body.querySelector('select[aria-label="手续费科目"]') as HTMLSelectElement
-    feeSel.value = 'Expenses:Fees:Wire'
-    feeSel.dispatchEvent(new Event('change'))
+    await openOptions('手续费科目')
+    const wireOption = [...document.body.querySelectorAll('[role="option"]')]
+      .find(o => o.querySelector('strong')?.textContent === '汇款费') as HTMLElement
+    wireOption.click()
     await flushPromises()
 
     expect(document.body.textContent).toContain('隐含汇率：1 USD ≈ 7.2 CNY')
@@ -238,5 +264,51 @@ describe('TransactionComposer', () => {
     expect(fetch.mock.calls.some(c => c[0] === `/api/v1/system/operations/${capturedOp}`)).toBe(true)
     expect(wrapper.emitted('lock')).toContainEqual([false])
     expect(wrapper.emitted('saved')).toEqual([['tx-recovered']])
+  })
+  it('uses dedicated transfer layout with primary amount/date row, account cards, and full-width more toggle', async () => {
+    await mountComposer()
+    const transferTab = [...document.body.querySelectorAll('[role="tab"]')].find(b => b.textContent === '转账') as HTMLButtonElement
+    transferTab.click()
+    await flushPromises()
+
+    const form = document.body.querySelector('form.composer-form') as HTMLFormElement
+    expect(form.classList.contains('composer-form-transfer')).toBe(true)
+    expect(document.body.querySelector('.row-2')).toBeNull()
+
+    const primary = document.body.querySelector('.transfer-primary') as HTMLElement
+    expect(primary).toBeTruthy()
+    expect(primary.querySelector('input[aria-label="金额"]')).toBeTruthy()
+    expect(primary.querySelector('input[aria-label="记账日期"]')).toBeTruthy()
+
+    const layout = document.body.querySelector('.transfer-layout') as HTMLElement
+    expect(layout).toBeTruthy()
+    expect(layout.querySelector('input[aria-label="金额"]')).toBeNull()
+    expect(layout.querySelector('input[aria-label="记账日期"]')).toBeNull()
+    const cards = [...layout.querySelectorAll('.transfer-account-card')]
+    expect(cards).toHaveLength(2)
+    expect(cards[0]!.textContent).toContain('转出账户')
+    expect(cards[0]!.textContent).toContain('转出币种')
+    expect(cards[1]!.textContent).toContain('转入账户')
+    expect(cards[1]!.textContent).toContain('转入币种')
+    expect(cards[0]!.querySelector('.transfer-field [role="combobox"][aria-label="转出账户"]')).toBeTruthy()
+    expect(cards[0]!.querySelector('.transfer-currency-row [role="combobox"][aria-label="转出币种"]')).toBeTruthy()
+    expect(cards[1]!.querySelector('.transfer-field [role="combobox"][aria-label="转入账户"]')).toBeTruthy()
+    expect(cards[1]!.querySelector('.transfer-currency-row [role="combobox"][aria-label="转入币种"]')).toBeTruthy()
+    expect(document.body.querySelectorAll('select')).toHaveLength(0)
+
+    const more = document.body.querySelector('button.more-toggle') as HTMLButtonElement
+    expect(more).toBeTruthy()
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    expect(more.textContent).toContain('更多选项')
+    more.click()
+    await flushPromises()
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    expect(document.body.querySelector('.more-panel .composer-grid-2.single')).toBeTruthy()
+
+    const expenseTab = [...document.body.querySelectorAll('[role="tab"]')].find(b => b.textContent === '支出') as HTMLButtonElement
+    expenseTab.click()
+    await flushPromises()
+    expect(document.body.querySelector('.transfer-layout')).toBeNull()
+    expect(document.body.querySelector('.composer-form-transfer')).toBeNull()
   })
 })

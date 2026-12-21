@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeftRight, Bell, Briefcase, ChevronRight, Coins, RotateCcw, Settings2, ShoppingBag, Zap } from 'lucide-vue-next'
+import { ArrowDownRight, ArrowLeftRight, ArrowUpRight, Bell, Briefcase, ChevronRight, Coins, RotateCcw, Settings2, ShoppingBag, Zap } from 'lucide-vue-next'
 import { compareAmount, isPositive, isZero, subAmounts } from '../utils/decimal'
 import MoneyText from './MoneyText.vue'
 import TransactionDetailDrawer from './TransactionDetailDrawer.vue'
@@ -265,28 +265,27 @@ onBeforeUnmount(() => {
       <!-- MOBILE COMPACT SINGLE-HERO VIEW -->
       <template v-if="isMobile">
         <section class="panel mob-hero">
-          <div class="kpi-label">
-            <span>{{ monthLabel }} · 支出</span>
-            <span class="v5-chip brand">储蓄率 {{ savingsRateText }}%</span>
-          </div>
-          <div class="kpi-val c-expense mob-hero-val">
-            <MoneyText :value="summary.expenses" :currency="summary.operating_currency" />
+          <button type="button" class="mob-hero-main" aria-label="净资产概览，查看账户与资产" @click="$router.push('/accounts')">
+          <div class="mob-hero-top">
+            <div class="mob-hero-copy">
+              <div class="kpi-label"><span>总净资产</span><span class="v5-chip brand">{{ monthLabel }}</span></div>
+              <div class="kpi-val mob-hero-val"><MoneyText :value="summary.net_assets" :currency="summary.operating_currency" /></div>
+              <span class="mob-growth" :class="savingsRateText.startsWith('-') ? 'c-expense' : 'c-income'">{{ savingsRateText.startsWith('-') ? '↓' : '↑' }} 储蓄率 {{ savingsRateText }}%</span>
+            </div>
+            <div class="mob-health-ring" :style="{ background: `conic-gradient(var(--accent) ${budgetPctNum}%, var(--subtle) 0)` }"><div><strong>{{ budgetPctNum || 0 }}%</strong><small>预算使用</small></div></div>
           </div>
           <div class="mob-inline-metrics">
             <span>收入 <strong class="c-income"><MoneyText :value="summary.income" :currency="summary.operating_currency" /></strong></span>
+            <span>支出 <strong class="c-expense"><MoneyText :value="summary.expenses" :currency="summary.operating_currency" /></strong></span>
             <span>结余 <strong class="c-transfer"><MoneyText :value="netBalance" :currency="summary.operating_currency" /></strong></span>
-            <button type="button" class="mob-net-link" @click="$router.push('/accounts')">
-              净资产 <strong><MoneyText :value="summary.net_assets" :currency="summary.operating_currency" /></strong>
-            </button>
           </div>
-          <div v-if="budgetStrip && budgetStrip.total_amount" class="mob-budget" @click="$router.push('/budgets')">
+          </button>
+          <div v-if="budgetStrip && budgetStrip.total_amount" class="mob-budget" role="button" tabindex="0" aria-label="查看预算" @click="$router.push('/budgets')" @keydown.enter="$router.push('/budgets')" @keydown.space.prevent="$router.push('/budgets')">
             <div class="mob-budget-row">
               <span class="c-muted">预算剩余 <strong class="ink-val"><MoneyText :value="budgetStrip.remaining" :currency="budgetStrip.currency" /></strong></span>
               <span v-if="budgetStrip.daily_available">今日可用 <strong><MoneyText :value="budgetStrip.daily_available" :currency="budgetStrip.currency" /></strong></span>
             </div>
-            <div class="progress-track">
-              <div class="progress-fill" :class="budgetStrip.status" :style="{ width: `${budgetPctNum}%` }" />
-            </div>
+            <div class="progress-track"><div class="progress-fill" :class="budgetStrip.status" :style="{ width: `${budgetPctNum}%` }" /></div>
           </div>
         </section>
 
@@ -355,39 +354,35 @@ onBeforeUnmount(() => {
 
       <!-- DESKTOP 3-ROW WORKBENCH -->
       <template v-else>
-        <!-- Row 1: 4 Colored KPI Cards -->
-        <div class="kpis">
+        <!-- Row 1: Apple-style net worth hero -->
+        <section class="panel desktop-hero" role="button" tabindex="0" aria-label="净资产概览" @click="$router.push('/accounts')" @keydown.enter="$router.push('/accounts')" @keydown.space.prevent="$router.push('/accounts')">
+          <div class="desktop-hero-copy">
+            <div class="kpi-label"><span>总净资产</span><span class="v5-chip brand">{{ monthLabel }}</span></div>
+            <div class="desktop-hero-value"><MoneyText :value="summary.net_assets" :currency="summary.operating_currency" /></div>
+            <p>估值日汇率 · 点击进入账户与资产</p>
+          </div>
+          <div class="desktop-hero-ring" :style="{ background: `conic-gradient(var(--accent) ${budgetPctNum}%, rgba(255,255,255,.14) 0)` }"><div><strong>{{ budgetPctNum || 0 }}%</strong><span>预算使用</span></div></div>
+        </section>
+        <div class="kpis kpi-strip">
           <article class="panel kpi-card">
-            <div class="kpi-label">
-              <span>{{ monthLabel }}支出</span>
-              <span class="v5-chip expense">交易日折算</span>
-            </div>
-            <div class="kpi-val c-expense"><MoneyText :value="summary.expenses" :currency="summary.operating_currency" /></div>
-            <div class="kpi-meta"><span>退款已自动冲减</span><span>含外币折算</span></div>
-          </article>
-
-          <article class="panel kpi-card">
-            <div class="kpi-label">
-              <span>本月收入</span>
-              <span class="v5-chip income">储蓄率 {{ savingsRateText }}%</span>
-            </div>
+            <div class="kpi-label"><span>本月收入</span><span class="kpi-icon income"><ArrowUpRight :size="15" /></span></div>
             <div class="kpi-val c-income"><MoneyText :value="summary.income" :currency="summary.operating_currency" /></div>
-            <div class="kpi-meta"><span>不含报销回款与退款</span></div>
+            <div class="kpi-meta">不含报销回款与退款</div>
           </article>
-
           <article class="panel kpi-card">
-            <div class="kpi-label"><span>本月结余</span></div>
-            <div class="kpi-val c-transfer"><MoneyText :value="netBalance" :currency="summary.operating_currency" /></div>
-            <div class="kpi-meta"><span>收入减净支出 · 确定性计算</span></div>
+            <div class="kpi-label"><span>本月支出</span><span class="kpi-icon expense"><ArrowDownRight :size="15" /></span></div>
+            <div class="kpi-val c-expense"><MoneyText :value="summary.expenses" :currency="summary.operating_currency" /></div>
+            <div class="kpi-meta">退款已自动冲减</div>
           </article>
-
-          <article class="panel kpi-card clickable" tabindex="0" @click="$router.push('/accounts')" @keydown.enter="$router.push('/accounts')">
-            <div class="kpi-label">
-              <span>总净资产 ({{ summary.operating_currency }})</span>
-              <span class="c-muted">查看 ›</span>
-            </div>
-            <div class="kpi-val"><MoneyText :value="summary.net_assets" :currency="summary.operating_currency" /></div>
-            <div class="kpi-meta"><span>{{ prefs.hidden ? '隐私模式已开启' : '估值日汇率 · 点击对账' }}</span></div>
+          <article class="panel kpi-card">
+            <div class="kpi-label"><span>本月结余</span><span class="v5-chip brand">储蓄率 {{ savingsRateText }}%</span></div>
+            <div class="kpi-val c-transfer"><MoneyText :value="netBalance" :currency="summary.operating_currency" /></div>
+            <div class="kpi-meta">收入减净支出 · 确定性计算</div>
+          </article>
+          <article class="panel kpi-card clickable" role="button" tabindex="0" @click="$router.push('/budgets')" @keydown.enter="$router.push('/budgets')">
+            <div class="kpi-label"><span>本月预算</span><span class="c-muted">查看 ›</span></div>
+            <div class="kpi-val"><MoneyText v-if="budgetStrip" :value="budgetStrip.remaining" :currency="budgetStrip.currency" /><span v-else>未设置</span></div>
+            <div class="kpi-meta">剩余可用额度</div>
           </article>
         </div>
 
@@ -575,7 +570,43 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.home-page { display: grid; gap: 16px; }
+.home-page { display: grid; gap: 18px; }
+.desktop-hero {
+  min-height: 196px; display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  padding: 30px 34px; color: #fff; border-color: transparent; cursor: pointer; overflow: hidden; position: relative;
+  background:
+    radial-gradient(circle at 78% 18%, rgba(48, 201, 133, .18), transparent 34%),
+    radial-gradient(circle at 12% 110%, rgba(120, 140, 255, .12), transparent 42%),
+    linear-gradient(135deg, #1c1c1e 0%, #2b2d30 52%, #34383b 100%);
+  box-shadow: 0 18px 48px rgba(29, 29, 31, .18), inset 0 1px 0 rgba(255, 255, 255, .08);
+  transition: transform .2s ease, box-shadow .2s ease;
+}
+.desktop-hero:hover { transform: translateY(-2px); box-shadow: 0 24px 56px rgba(29, 29, 31, .22), inset 0 1px 0 rgba(255, 255, 255, .08); }
+.desktop-hero::after { content: ''; position: absolute; width: 360px; height: 360px; border-radius: 50%; right: -90px; top: -150px; border: 1px solid rgba(255, 255, 255, .07); }
+.desktop-hero-copy { position: relative; z-index: 1; min-width: 0; }.desktop-hero .kpi-label { color: #b8b8bf; }.desktop-hero .v5-chip { background: rgba(48, 201, 133, .16); color: #70dfac; }
+.desktop-hero-value { font-size: 40px; font-weight: 700; letter-spacing: -.04em; margin-top: 12px; line-height: 1.15; }.desktop-hero-value .money { color: #fff; font-size: inherit; margin: 0; }.desktop-hero p { color: #aeb0b6; font-size: 12.5px; margin: 12px 0 0; }
+.desktop-hero-ring { width: 128px; height: 128px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; position: relative; z-index: 1; box-shadow: 0 10px 30px rgba(0, 0, 0, .18); }
+.desktop-hero-ring > div { width: 104px; height: 104px; border-radius: 50%; display: grid; place-content: center; text-align: center; background: rgba(31, 32, 35, .86); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
+.desktop-hero-ring strong { font-size: 22px; line-height: 1.1; color: #fff; }.desktop-hero-ring span { display: block; margin-top: 3px; font-size: 10px; color: #aeb0b6; }
+.kpi-strip .kpi-card { min-height: 122px; transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
+.kpi-strip .kpi-card:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(29, 29, 31, .08); }
+.kpi-icon { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.kpi-icon.income { background: var(--income-soft); color: var(--income); }
+.kpi-icon.expense { background: var(--expense-soft); color: var(--expense); }
+.mob-hero-top { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.mob-hero-copy { min-width: 0; }
+.mob-growth { font-size: 12px; font-weight: 600; }
+.mob-health-ring { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; box-shadow: inset 0 0 0 1px var(--line); }
+.mob-health-ring > div { width: 58px; height: 58px; border-radius: 50%; background: var(--surface); display: grid; place-content: center; text-align: center; }
+.mob-health-ring strong { font-size: 16px; line-height: 1.1; }
+.mob-health-ring small { margin: 0; font-size: 8.5px; color: var(--muted-2); }
+.mob-hero { display: grid; gap: 0; }
+.mob-hero-main {
+  display: grid; gap: 10px; width: 100%; padding: 0; min-height: 0;
+  background: transparent; color: inherit; font-weight: inherit; text-align: left;
+  border-radius: 0; justify-content: stretch;
+}
+.mob-hero-main:hover:not(:disabled), .mob-hero-main:active:not(:disabled) { background: transparent; color: inherit; transform: none; }
 .notice-pill {
   margin: 0; padding: 7px 12px; border-radius: var(--radius-md);
   background: var(--soft); color: var(--brand-text); font-size: 13px; font-weight: 600;
@@ -671,9 +702,9 @@ onBeforeUnmount(() => {
 }
 .cal-cell:hover { border-color: var(--accent); }
 .cal-cell.lvl-pos { background: var(--income-soft); }
-.cal-cell.lvl-1 { background: rgba(15, 118, 110, 0.10); }
-.cal-cell.lvl-2 { background: rgba(217, 119, 6, 0.14); }
-.cal-cell.lvl-3 { background: rgba(220, 38, 38, 0.14); }
+.cal-cell.lvl-1 { background: rgba(21, 156, 100, 0.14); }
+.cal-cell.lvl-2 { background: rgba(227, 139, 46, 0.18); }
+.cal-cell.lvl-3 { background: rgba(223, 98, 92, 0.18); }
 .cal-cell.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .cal-d { font-weight: 600; font-size: 11.5px; color: var(--ink); line-height: 1.2; }
 .cal-v { font-size: 10px; margin-top: 3px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -716,5 +747,13 @@ onBeforeUnmount(() => {
 .tx-title-ellipsis { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-sub-ellipsis { font-size: 11.5px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-amt-col { font-weight: 700; font-size: 13.5px; white-space: nowrap; }
-.empty-hint { color: var(--muted-2); font-size: 13px; text-align: center; padding: 18px 0; margin: 0; }
+@media (max-width: 767px) {
+  .desktop-hero { min-height: 168px; padding: 24px; }
+  .desktop-hero-value { font-size: 32px; }
+  .desktop-hero-ring { width: 108px; height: 108px; }
+  .desktop-hero-ring > div { width: 86px; height: 86px; }
+  .desktop-hero-ring strong { font-size: 19px; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mob-hero-val { font-size: 30px; }
+}
 </style>

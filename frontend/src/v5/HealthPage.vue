@@ -167,26 +167,23 @@ onMounted(loadHealth)
 </template>
 
 <style scoped>
-.health-page { display: grid; gap: 14px; }
+.health-page { display: grid; gap: 18px; }
 .ops-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.stat-card { display: grid; gap: 6px; }
+.stat-card { display: grid; gap: 8px; min-height: 112px; }
 .status-val { display: flex; align-items: center; gap: 6px; font-size: 19px; color: var(--ink); }
-.status-val.ok { color: var(--income); }
-.status-val.bad { color: var(--expense); }
-.stat-card small { margin-left:0; font-size:12px; color:var(--muted); }
-.card-block { display: grid; gap: 12px; align-content: start; }
-.card-block h2 { margin:0; font-size:16px; }
-.lookup-form { display:flex; gap:8px; flex-wrap:wrap; }
-.lookup-form input { flex:1; min-width:200px; min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; }
-.two-cols { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
-.mono-list li { font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; padding:4px 0; border-top:1px solid var(--line); color:var(--muted); }
-.mono-list li:first-child { border-top:none; }
-.op-list li { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--line); }
-.op-list li:first-child { border-top:none; }
-.op-list small { display:block; margin-left:0; font-size:12px; color:var(--muted); }
-.badge { padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }
-.ok-badge { background:var(--soft); color:var(--accent); }
-.warn-badge { background:#fef3c7; color:#b45309; }
-.muted { color:var(--muted); font-size:13px; margin:0; }
-@media(max-width:767px) { .two-cols { grid-template-columns:1fr; } }
+.status-val.ok { color: var(--income); }.status-val.bad { color: var(--expense); }.stat-card small { margin-left:0; font-size:12px; color:var(--muted); }
+.card-block { display: grid; gap: 14px; align-content: start; }.card-block h2 { margin:0; font-size:16px; }
+.lookup-form { display:flex; gap:8px; flex-wrap:wrap; }.lookup-form input { flex:1; min-width:200px; min-height:40px; border:1px solid var(--line); background:var(--subtle); color:var(--ink); padding:6px 10px; border-radius:var(--radius-md); font-size:14px; }
+.two-cols { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }.mono-list li { font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; padding:6px 0; border-top:1px solid var(--line); color:var(--muted); }.mono-list li:first-child { border-top:none; }
+.op-list li { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 0; border-top:1px solid var(--line); }.op-list li:first-child { border-top:none; }.op-list small { display:block; margin-left:0; font-size:12px; color:var(--muted); }
+.badge { padding:3px 9px; border-radius:999px; font-size:11px; font-weight:600; }.ok-badge { background:var(--soft); color:var(--accent); }.warn-badge { background:var(--warn-soft); color:var(--warn); }.muted { color:var(--muted); font-size:13px; margin:0; }
+@media(max-width:767px) {
+  .health-page .v5-toolbar { align-items:stretch; }.ops-bar { width:100%; }.ops-bar > * { flex:1; }.two-cols { grid-template-columns:1fr; }
+  .stat-card { padding:14px; gap:6px; min-height:0; }.stat-card p { font-size:12px; margin:0; }
+  .status-val { font-size:16px; line-height:1.35; gap:5px; }.status-val svg { width:18px; height:18px; flex:none; }
+  .ops-bar > * { min-height:44px; }
+  .lookup-form input { min-width:0; flex:1 1 100%; font-size:16px; min-height:44px; }
+  .lookup-form button { flex:1 1 100%; min-height:44px; }
+  .mono-list li { overflow-wrap:anywhere; }
+}
 </style>

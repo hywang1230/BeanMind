@@ -58,6 +58,11 @@ describe('BudgetsPage', () => {
 })
 
 describe('CurrenciesRatesPage', () => {
+  const currency = (code: string, display_name: string, is_operating = false) => ({
+    code, precision: 2, display_name, symbol: code === 'CNY' ? '¥' : '$',
+    is_enabled: true, sort_order: is_operating ? 0 : 100, is_operating, in_use: true,
+  })
+
   it('shows reference protection error when disabling an in-use currency', async () => {
     const fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/api/v1/currencies' && !init?.method) {
@@ -83,5 +88,56 @@ describe('CurrenciesRatesPage', () => {
     await disableBtn.trigger('click')
     await flushPromises()
     expect(page.text()).toContain('受引用保护无法停用')
+  })
+
+  it('selects rate currencies through AppleSelect with friendly hints and submits codes', async () => {
+    const fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/currencies' && !init?.method) {
+        return Response.json({
+          operating_currency: 'CNY',
+          currencies: [currency('CNY', '人民币', true), currency('USD', '美元'), currency('EUR', '欧元')],
+        })
+      }
+      if (url === '/api/v1/exchange-rates' && !init?.method) {
+        return Response.json({ operating_currency: 'CNY', rates: [] })
+      }
+      if (url === '/api/v1/exchange-rates' && init?.method === 'POST') {
+        const op = (init.headers as Record<string, string>)['X-Operation-Id']
+        return Response.json({ operation_id: op, op_type: 'fx_rate', state: 'COMPLETED', result_id: null, error_code: null })
+      }
+      return Response.json({})
+    })
+    vi.stubGlobal('fetch', fetch)
+    const pinia = createPinia()
+    const page = mount(CurrenciesRatesPage, { global: { plugins: [pinia] }, attachTo: document.body })
+    await flushPromises()
+    await page.findAll('button').find(b => b.text() === '汇率历史')!.trigger('click')
+    await flushPromises()
+    expect(page.findAll('select')).toHaveLength(0)
+
+    const baseTrigger = page.get('[role="combobox"][aria-label="外币代码"]')
+    expect(baseTrigger.text()).toContain('美元')
+    await baseTrigger.trigger('click')
+    await flushPromises()
+    const baseOptions = page.findAll('[role="option"]').map(o => ({
+      label: o.get('strong').text(),
+      hint: o.find('small').text(),
+    }))
+    expect(baseOptions).toEqual([
+      { label: 'USD', hint: '美元' },
+      { label: 'EUR', hint: '欧元' },
+    ])
+    await page.findAll('[role="option"]').find(o => o.get('strong').text() === 'EUR')!.trigger('click')
+    await flushPromises()
+
+    await page.get('[role="combobox"][aria-label="计价币种"]').trigger('click')
+    await flushPromises()
+    await page.findAll('[role="option"]').find(o => o.get('strong').text() === 'USD')!.trigger('click')
+    await flushPromises()
+    await page.get('input[aria-label="汇率数值"]').setValue('1.1')
+    await page.get('form').trigger('submit')
+    await flushPromises()
+    const postCall = fetch.mock.calls.find(c => c[0] === '/api/v1/exchange-rates' && c[1]?.method === 'POST')
+    expect(JSON.parse(postCall![1].body)).toMatchObject({ base_currency: 'EUR', quote_currency: 'USD', rate: '1.1' })
   })
 })

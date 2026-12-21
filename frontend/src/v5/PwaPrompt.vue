@@ -46,8 +46,9 @@ async function applyUpdate() {
 .pwa-bar {
   position:fixed; right:16px; bottom:74px; left:16px; z-index:40; max-width:500px; margin:0 auto;
   display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px;
-  box-shadow:0 8px 28px rgb(0 0 0 / 16%);
+  border-radius:16px; box-shadow:0 10px 34px rgb(29 29 31 / 15%);
 }
 .pwa-bar small { display:block; margin-left:0; font-size:12px; color:var(--muted); }
 .pwa-actions { display:flex; gap:8px; flex:none; }
+@media(max-width:767px) { .pwa-bar { bottom:82px; flex-direction:column; align-items:stretch; } .pwa-actions { justify-content:flex-end; } }
 </style>

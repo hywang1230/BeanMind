@@ -2,7 +2,8 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { CheckCircle2, Plus, Scale } from 'lucide-vue-next'
 import { isValidAmount, isZero } from '../utils/decimal'
-import type { Account, AccountList } from './accounts'
+import { accountSelectOptions, type Account, type AccountList } from './accounts'
+import AppleSelect from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import { SHELL_KEY } from './shell'
 import { activeByRoot } from './transactions'
@@ -50,6 +51,7 @@ const locked = computed(() => phase.value === 'saving' || phase.value === 'uncon
 watch(locked, val => emit('lock', val), { flush: 'sync' })
 
 const reconcilableAccounts = computed(() => activeByRoot(accounts.value, ['Assets', 'Liabilities']))
+const accountOptions = computed(() => accountSelectOptions(reconcilableAccounts.value))
 const activeAccountObj = computed(() => reconcilableAccounts.value.find(a => a.name === selectedAccount.value))
 const activeCurrency = computed(() => {
   const acc = activeAccountObj.value
@@ -151,11 +153,11 @@ function finalizeReconcile() {
 <template>
   <section class="wb-page">
     <header class="v5-toolbar">
-      <p class="v5-subline">PC 逐笔核对工作台 · 实时运行余额与 balance 断言</p>
+      <p class="v5-subline">逐笔核对工作台 · 实时运行余额与 balance 断言</p>
       <div class="head-controls">
-        <select v-model="selectedAccount" aria-label="对账账户">
-          <option v-for="a in reconcilableAccounts" :key="a.name" :value="a.name">{{ a.alias }} ({{ a.name }})</option>
-        </select>
+        <div class="account-picker">
+          <AppleSelect v-model="selectedAccount" aria-label="对账账户" placeholder="选择对账账户" :options="accountOptions" />
+        </div>
         <div class="seg-tabs" role="tablist">
           <button type="button" role="tab" :class="{ active: filterFlag === 'all' }" @click="filterFlag = 'all'">全部</button>
           <button type="button" role="tab" :class="{ active: filterFlag === '!' }" @click="filterFlag = '!'">仅未核对 (!)</button>
@@ -236,17 +238,17 @@ function finalizeReconcile() {
 </template>
 
 <style scoped>
-.wb-page { max-width:1200px; display:grid; gap:16px; }
-.page-head, .head-controls, .pane-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.wb-page { max-width:1200px; min-width:0; display:grid; gap:18px; }
+.page-head, .head-controls, .pane-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; min-width:0; }
 .page-head h1 { margin:4px 0 0; }
-.head-controls select { min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; }
+.head-controls .account-picker { width:min(320px, 100%); min-width:0; }
 .tabs { display:flex; gap:4px; background:var(--surface); padding:4px; border:1px solid var(--line); border-radius:10px; }
 .tabs button { min-height:34px; padding:0 10px; border-radius:8px; color:var(--muted); font-size:13px; }
 .tabs button.active { background:var(--soft); color:var(--accent); }
-.split-layout { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr); gap:16px; align-items:start; }
-.left-pane, .right-pane { display:grid; gap:12px; }
+.split-layout { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr); gap:18px; align-items:start; }
+.left-pane, .right-pane { display:grid; gap:12px; min-width:0; }
 .left-pane h2, .right-pane h2 { margin:0; font-size:16px; display:flex; align-items:center; gap:6px; }
-.wb-list li { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+.wb-list li { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:13px 0; border-top:1px solid var(--line); }
 .wb-list li:first-child { border-top:none; }
 .flag-check { display:flex; align-items:center; gap:10px; cursor:pointer; min-width:0; }
 .flag-check input { width:18px; height:18px; flex:none; }
@@ -257,12 +259,13 @@ function finalizeReconcile() {
 .tx-nums small :deep(.money) { display:inline; font-size:12px; color:inherit; }
 .field { display:grid; gap:5px; font-size:13px; color:var(--muted); }
 .field input { min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; }
-.summary-rows { display:grid; gap:8px; padding:12px; background:var(--bg); border-radius:12px; border:1px solid var(--line); }
+.summary-rows { display:grid; gap:8px; padding:14px; background:var(--subtle); border-radius:var(--radius-md); border:1px solid var(--line); }
 .summary-rows > div { display:flex; justify-content:space-between; align-items:center; font-size:13px; color:var(--muted); }
 .summary-rows :deep(.money) { font-size:14px; margin:0; }
 .diff-row.ok { color:var(--accent); font-weight:700; }
 .secondary-btn { border:1px solid var(--line); background:var(--surface); color:var(--ink); }
-.warn-box { padding:10px 12px; border-radius:10px; background:#fef3c7; color:#92400e; font-size:13px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.warn-box { padding:10px 12px; border-radius:var(--radius-md); background:var(--warn-soft); color:var(--warn); font-size:13px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .muted { color:var(--muted); font-size:13px; margin:0; }
 @media(max-width:960px) { .split-layout { grid-template-columns:1fr; } }
+@media(max-width:767px) { .wb-page .v5-toolbar { align-items:stretch; } .head-controls { width:100%; } .head-controls .account-picker { flex:1 1 100%; width:100%; } .head-controls .seg-tabs { width:100%; } .head-controls .seg-tabs button { flex:1; } .right-pane { position:static; order:-1; } .field input { font-size:16px; min-height:44px; } }
 </style>

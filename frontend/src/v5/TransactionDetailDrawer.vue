@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { BookmarkPlus, Code2, Copy, Eye, Pencil, RotateCcw, ShieldAlert, Trash2, X } from 'lucide-vue-next'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { addAmounts, compareAmount, isPositive, subAmounts } from '../utils/decimal'
-import type { AccountList } from './accounts'
+import { accountSelectOption, accountSelectOptions, type AccountList } from './accounts'
+import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import { usePreferences } from './preferences'
 import { useOperation } from './useOperation'
@@ -74,10 +75,41 @@ watch(locked, val => emit('lock', val), { flush: 'sync' })
 
 const activeFunding = computed(() => activeByRoot(accountsData.value?.accounts ?? [], ['Assets', 'Liabilities']))
 const activeAll = computed(() => (accountsData.value?.accounts ?? []).filter(a => a.active))
+const flagOptions: SelectOption[] = [
+  { value: '*', label: '已核对 (*)' },
+  { value: '!', label: '待核对 (!)' },
+]
+const refundReceivedOptions = computed(() => accountSelectOptions(activeFunding.value))
 
 const expensePostings = computed(() =>
   (detail.value?.postings ?? []).filter(p => p.root_type === 'Expenses' && isPositive(p.amount)),
 )
+const refundExpenseOptions = computed<SelectOption[]>(() => {
+  const seen = new Set<string>()
+  const list: SelectOption[] = []
+  for (const p of expensePostings.value) {
+    if (seen.has(p.account)) continue
+    seen.add(p.account)
+    const base = accountSelectOption({ name: p.account, alias: p.account_alias, kind: 'expense' })
+    const hint = [base.hint, `${p.amount} ${p.currency}`].filter(Boolean).join(' · ')
+    list.push({ ...base, hint })
+  }
+  return list
+})
+
+function postingAccountOptions(current: string): SelectOption[] {
+  const options = accountSelectOptions(activeAll.value)
+  if (!current || activeAll.value.some(a => a.name === current)) return options
+  const known = accountsData.value?.accounts.find(a => a.name === current)
+  if (known) {
+    const base = accountSelectOption(known)
+    return [{ ...base, hint: base.hint ? `${base.hint} · 已停用` : '已停用' }, ...options]
+  }
+  return [
+    { value: current, label: current.split(':').pop() || current, hint: '不在当前可用账户中', keywords: current },
+    ...options,
+  ]
+}
 const canRefund = computed(() => !!detail.value && !detail.value.is_complex && expensePostings.value.length > 0 && detail.value.tx_kind !== 'refund')
 
 const refundCurrency = computed(() => {
@@ -432,13 +464,16 @@ function close() {
                 <span>日期</span>
                 <input v-model="editDay" type="date" aria-label="编辑日期" required />
               </label>
-              <label class="field">
+              <div class="field">
                 <span>核对状态</span>
-                <select v-model="editFlag" aria-label="编辑核对状态">
-                  <option value="*">已核对 (*)</option>
-                  <option value="!">待核对 (!)</option>
-                </select>
-              </label>
+                <AppleSelect
+                  v-model="editFlag"
+                  aria-label="编辑核对状态"
+                  :options="flagOptions"
+                  :searchable="false"
+                  :disabled="locked || isConflict"
+                />
+              </div>
             </div>
             <label class="field">
               <span>交易方</span>
@@ -451,10 +486,13 @@ function close() {
             <div class="edit-postings">
               <h4>分录（借正贷负须平衡）</h4>
               <div v-for="(p, i) in editPostings" :key="i" class="ep-row">
-                <select v-model="p.account" :aria-label="`编辑分录账户 ${i + 1}`" required>
-                  <option v-if="!activeAll.some(a => a.name === p.account)" :value="p.account">{{ p.account }}</option>
-                  <option v-for="a in activeAll" :key="a.name" :value="a.name">{{ a.alias }} ({{ a.name }})</option>
-                </select>
+                <AppleSelect
+                  v-model="p.account"
+                  :aria-label="`编辑分录账户 ${i + 1}`"
+                  placeholder="选择账户"
+                  :options="postingAccountOptions(p.account)"
+                  :disabled="locked || isConflict"
+                />
                 <input v-model="p.amount" type="text" inputmode="decimal" :aria-label="`编辑分录金额 ${i + 1}`" required />
                 <span class="curr">{{ p.currency }}</span>
               </div>
@@ -497,19 +535,26 @@ function close() {
                 <input v-model="refundAmount" type="text" inputmode="decimal" aria-label="退款金额" required />
               </label>
             </div>
-            <label v-if="expensePostings.length > 1" class="field">
+            <div v-if="expensePostings.length > 1" class="field">
               <span>冲减支出科目</span>
-              <select v-model="refundExpenseAccount" aria-label="冲减支出科目" required>
-                <option v-for="p in expensePostings" :key="p.account" :value="p.account">{{ p.account_alias }} ({{ p.amount }} {{ p.currency }})</option>
-              </select>
-            </label>
-            <label class="field">
+              <AppleSelect
+                v-model="refundExpenseAccount"
+                aria-label="冲减支出科目"
+                placeholder="选择支出科目"
+                :options="refundExpenseOptions"
+                :disabled="locked"
+              />
+            </div>
+            <div class="field">
               <span>收款账户（默认原路退回，可改选）</span>
-              <select v-model="refundReceivedAccount" aria-label="退款收款账户" required>
-                <option value="" disabled>选择收款账户</option>
-                <option v-for="a in activeFunding" :key="a.name" :value="a.name">{{ a.alias }}</option>
-              </select>
-            </label>
+              <AppleSelect
+                v-model="refundReceivedAccount"
+                aria-label="退款收款账户"
+                placeholder="选择收款账户"
+                :options="refundReceivedOptions"
+                :disabled="locked"
+              />
+            </div>
             <label class="field">
               <span>退款备注</span>
               <input v-model="refundNarration" type="text" maxlength="500" aria-label="退款备注" />
@@ -567,10 +612,10 @@ function close() {
 <style scoped>
 .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
 .v5-shade, .v5-detail-drawer { position:fixed; inset:0; z-index:30; }
-.v5-shade { background:rgb(8 16 24 / 38%); }
+.v5-shade { background: rgba(29, 29, 31, .42); backdrop-filter: blur(4px); }
 .v5-detail-drawer {
-  left: auto; width: 468px; max-width: 100vw; background: var(--surface); color: var(--ink);
-  overflow-y: auto; padding: 16px 20px 24px; border-left: 1px solid var(--line);
+  left: auto; width: 492px; max-width: 100vw; background: var(--surface); color: var(--ink);
+  overflow-y: auto; padding: 18px 22px 26px; border-left: 1px solid var(--line);
   box-shadow: var(--shadow-lg); display: grid; gap: 14px; align-content: start;
 }
 .drawer-head {
@@ -589,7 +634,7 @@ function close() {
 .tx-title { margin: 6px 0 0; font-size: 15px; font-weight: 700; }
 .muted { color: var(--muted); font-size: 12.5px; margin: 3px 0 0; }
 .primary-amt :deep(.money) { font-size: 28px; margin-top: 4px; color: inherit; }
-.warn-box { padding:12px; border-radius:12px; background:#fef3c7; color:#92400e; font-size:13px; display:grid; gap:8px; }
+.warn-box { padding:12px; border-radius:12px; background:var(--warn-soft); color:var(--warn); font-size:13px; display:grid; gap:8px; }
 .check-line { display:flex; align-items:center; gap:8px; font-weight:600; }
 .postings-card, .refund-card, .inline-box { padding:12px 14px; border:1px solid var(--line); border-radius:12px; display:grid; gap:10px; }
 .postings-card h4, .refund-card h4, .edit-postings h4 { margin:0; font-size:13px; color:var(--muted); font-weight:600; }
@@ -607,20 +652,25 @@ function close() {
 .linked-list :deep(.money), .orig-link :deep(.money) { font-size:13px; margin:0; }
 .action-grid { display:flex; flex-wrap:wrap; gap:8px; }
 .action-grid button { border:1px solid var(--line); background:var(--surface); color:var(--ink); font-size:13px; min-height:38px; padding:0 12px; }
-.action-grid button.danger-btn { color:#dc2626; }
-.danger-solid { background:#dc2626; color:#fff; padding:0 16px; }
+.action-grid button.danger-btn { color:var(--expense); }
+.danger-solid { background:var(--expense); color:var(--surface); padding:0 16px; }
 .edit-form, fieldset { display:grid; gap:12px; min-width:0; }
 .row-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 .field { display:grid; gap:5px; font-size:13px; color:var(--muted); min-width:0; }
-.field input, .field select { min-height:40px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; }
-.edit-postings { display:grid; gap:8px; padding:10px; background:var(--bg); border-radius:10px; border:1px solid var(--line); }
-.ep-row { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto; gap:6px; align-items:center; }
-.ep-row select, .ep-row input { min-height:36px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:4px 8px; border-radius:8px; font-size:13px; min-width:0; }
+.field input { min-height:40px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
+.edit-postings { display:grid; gap:8px; padding:10px; background:var(--bg); border-radius:10px; border:1px solid var(--line); min-width:0; }
+.ep-row { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto; gap:6px; align-items:center; min-width:0; }
+.ep-row input { min-height:40px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:4px 8px; border-radius:8px; font-size:13px; min-width:0; max-width:100%; box-sizing:border-box; }
 .curr { font-size:12px; color:var(--muted); font-weight:600; }
 .alert-box { padding:12px; background:var(--bg); border:1px solid var(--line); border-radius:12px; font-size:13px; color:var(--muted); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .source-pre { margin:0; padding:10px; border-radius:8px; background:var(--bg); border:1px solid var(--line); font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; overflow-x:auto; white-space:pre-wrap; word-break:break-all; }
 @media(max-width:767px) {
-  .v5-detail-drawer { top:auto; width:100%; max-height:92dvh; border-left:none; border-radius:20px 20px 0 0; padding:14px 16px max(18px,env(safe-area-inset-bottom)); }
-  .field input, .field select, .ep-row input, .ep-row select { font-size:16px; }
+  .v5-detail-drawer { top:auto; width:100%; max-height:94dvh; border-left:none; border-radius:24px 24px 0 0; padding:16px 16px max(20px,env(safe-area-inset-bottom)); }
+  .v5-detail-drawer::before { content: ''; width: 42px; height: 5px; border-radius: 999px; background: var(--line-strong); margin: -4px auto 2px; }
+  .drawer-head { padding-bottom: 12px; }
+  .field input, .ep-row input { font-size:16px; min-height:44px; }
+  .ep-row { grid-template-columns:minmax(0,1fr) auto; gap:8px; padding:10px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+  .ep-row > :first-child { grid-column:1 / -1; }
+  .ep-row input { width:100%; }
 }
 </style>

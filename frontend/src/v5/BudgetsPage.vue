@@ -325,32 +325,44 @@ async function copyPrevious() {
 </template>
 
 <style scoped>
-.budgets-page { display: grid; gap: 14px; }
+.budgets-page { display: grid; gap: 18px; }
 .head-controls, .items-head, .edit-foot, .copy-bar, .item-nums { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .month-pick { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.month-pick input { min-height: 36px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 4px 9px; border-radius: var(--radius-md); font-size: 13px; }
-.warn-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 11px 14px; border-radius: var(--radius-md); background: var(--warn-soft); color: var(--warn); font-size: 13px; }
-.total-card, .edit-card { display: grid; gap: 14px; }
+.month-pick input { min-height: 38px; border: 1px solid var(--line); background: var(--subtle); color: var(--ink); padding: 4px 9px; border-radius: var(--radius-md); font-size: 13px; }
+.warn-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--warn-soft); color: var(--warn); font-size: 13px; }
+.total-card, .edit-card { display: grid; gap: 18px; }
+.total-card { padding: 22px; background: linear-gradient(135deg, var(--surface), var(--subtle)); }
 .summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.summary-grid > div { padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .summary-grid small { display: block; font-size: 12px; color: var(--muted); margin-left: 0; }
 .summary-grid :deep(.money) { font-size: 20px; margin-top: 4px; }
 .check-label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
-.item-card { display: grid; gap: 10px; }
+.item-card { display: grid; gap: 12px; transition: transform .15s, border-color .15s; }
+.item-card:hover { transform: translateY(-1px); border-color: var(--line-strong); }
 .patterns-line { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; }
 .item-nums { font-size: 12.5px; color: var(--muted); }
 .item-nums :deep(.money) { display: inline; font-size: 13px; margin: 0; color: var(--ink); }
 .field { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); }
-.field input { min-height: 38px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 10px; border-radius: var(--radius-md); font-size: 13.5px; width: 100%; }
-.draft-item { padding: 14px; background: var(--subtle); border: 1px solid var(--line); border-radius: var(--radius-lg); display: grid; gap: 10px; }
+.field input { min-height: 40px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 10px; border-radius: var(--radius-md); font-size: 13.5px; width: 100%; }
+.draft-item { padding: 16px; background: var(--subtle); border: 1px solid var(--line); border-radius: var(--radius-lg); display: grid; gap: 12px; }
 .row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .picker-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
 .pattern-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.pattern-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: var(--radius-md); border: 1px solid var(--line); background: var(--surface); font-size: 12.5px; cursor: pointer; }
+.pattern-chip { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border-radius: var(--radius-md); border: 1px solid var(--line); background: var(--surface); font-size: 12.5px; cursor: pointer; }
 .pattern-chip.picked { border-color: var(--accent); background: var(--soft); color: var(--brand-text); font-weight: 600; }
 .del-item { justify-self: start; min-height: 32px; font-size: 12.5px; color: var(--expense); }
 .muted { color: var(--muted); font-size: 12.5px; margin: 0; }
 @media (max-width: 767px) {
+  .budgets-page .v5-toolbar { align-items: stretch; }
+  .head-controls { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .month-pick { grid-column: 1 / -1; justify-content: space-between; }
+  .month-pick input { flex: 1; min-width: 0; font-size: 16px; min-height: 44px; }
+  .head-controls > button { width: 100%; min-height: 44px; }
   .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary-grid :deep(.money) { font-size: 18px; }
+  .field input { font-size: 16px; min-height: 44px; }
   .row-2 { grid-template-columns: 1fr; }
+  .del-item { min-height: 44px; }
+  .total-card { padding: 18px 16px; }
 }
 </style>

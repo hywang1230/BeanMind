@@ -36,8 +36,8 @@ export default defineConfig({
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        background_color: '#f5f6f8',
-        theme_color: '#f5f6f8',
+        background_color: '#f5f5f7',
+        theme_color: '#f5f5f7',
         categories: ['finance'],
         icons: [
           {

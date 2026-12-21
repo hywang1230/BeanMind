@@ -46,6 +46,16 @@ describe('ReconcileWorkbenchPage', () => {
     usePreferences(pinia).hidden = false
     const page = mount(ReconcileWorkbenchPage, { global: { plugins: [pinia] } })
     await flushPromises()
+    expect(page.findAll('select')).toHaveLength(0)
+    await page.get('[role="combobox"][aria-label="对账账户"]').trigger('click')
+    await flushPromises()
+    const accountOptions = page.findAll('[role="option"]').map(o => ({
+      label: o.get('strong').text(),
+      hint: o.find('small').text(),
+    }))
+    expect(accountOptions).toEqual([{ label: '工资卡', hint: '银行存款 · Savings' }])
+    await page.get('[role="combobox"][aria-label="对账账户"]').trigger('click')
+    await flushPromises()
     expect(page.text()).toContain('咖啡')
     await page.get('input[type="checkbox"]').trigger('change')
     await flushPromises()

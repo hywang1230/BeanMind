@@ -105,6 +105,7 @@ const activeMonthLabel = computed(() => {
   return `${y}年${Number(m)}月`
 })
 const operatingCurrency = computed(() => currency.value || 'CNY')
+const operatingCurrencyName = computed(() => operatingCurrency.value === 'CNY' ? '人民币' : operatingCurrency.value)
 
 function shiftMonth(delta: number) {
   const [y, m] = activeMonth.value.split('-').map(Number)
@@ -316,9 +317,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="sidebar-foot">
-          <strong>经营币种：{{ operatingCurrency }}</strong>
-          <div>显式 include 清单 · ASCII slug</div>
-          <div>分级校验 · 零 float · 无 AI</div>
+          <strong>经营币种：{{ operatingCurrencyName }}（{{ operatingCurrency }}）</strong>
         </div>
       </aside>
 

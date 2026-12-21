@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { Pin, Plus, Trash2, X } from 'lucide-vue-next'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { isPositive } from '../utils/decimal'
-import type { AccountList } from './accounts'
+import { accountSelectOptions, type AccountList } from './accounts'
+import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import { activeByRoot, type TemplateRecord, type TxMode } from './transactions'
 
@@ -37,6 +38,21 @@ const expenseAccounts = computed(() => activeByRoot(accounts.value, ['Expenses']
 const incomeAccounts = computed(() => activeByRoot(accounts.value, ['Income']))
 const fundingAccounts = computed(() => activeByRoot(accounts.value, ['Assets', 'Liabilities']))
 const categoryAccounts = computed(() => (txKind.value === 'income' ? incomeAccounts.value : expenseAccounts.value))
+const txKindOptions: SelectOption[] = [
+  { value: 'expense', label: '支出' },
+  { value: 'income', label: '收入' },
+  { value: 'transfer', label: '转账' },
+]
+const categoryOptions = computed(() => accountSelectOptions(categoryAccounts.value))
+const fundingOptions = computed(() => accountSelectOptions(fundingAccounts.value))
+
+watch(txKind, kind => {
+  if (kind === 'transfer') {
+    if (toAccount.value && !fundingAccounts.value.some(a => a.name === toAccount.value)) toAccount.value = ''
+    return
+  }
+  if (category.value && !categoryAccounts.value.some(a => a.name === category.value)) category.value = ''
+})
 
 async function loadAccounts() {
   try {
@@ -175,34 +191,25 @@ async function removeTemplate(id: string) {
           <label>图标（选填）<input v-model="icon" maxlength="8" placeholder="☕" /></label>
         </div>
         <div class="pair">
-          <label>类型
-            <select v-model="txKind" aria-label="模板类型">
-              <option value="expense">支出</option>
-              <option value="income">收入</option>
-              <option value="transfer">转账</option>
-            </select>
-          </label>
+          <div class="field">
+            <span>类型</span>
+            <AppleSelect v-model="txKind" aria-label="模板类型" :options="txKindOptions" :searchable="false" />
+          </div>
           <label>固定金额（留空则手输）<input v-model="amount" inputmode="decimal" placeholder="留空表示每次输入" /></label>
         </div>
         <div class="pair">
-          <label v-if="txKind !== 'transfer'">分类
-            <select v-model="category" aria-label="分类">
-              <option value="">不预设</option>
-              <option v-for="acc in categoryAccounts" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-            </select>
-          </label>
-          <label v-else>转入账户
-            <select v-model="toAccount" aria-label="转入账户">
-              <option value="">不预设</option>
-              <option v-for="acc in fundingAccounts" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-            </select>
-          </label>
-          <label>{{ txKind === 'transfer' ? '转出账户' : '资金账户' }}
-            <select v-model="account" aria-label="资金账户">
-              <option value="">不预设</option>
-              <option v-for="acc in fundingAccounts" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-            </select>
-          </label>
+          <div v-if="txKind !== 'transfer'" class="field">
+            <span>分类</span>
+            <AppleSelect v-model="category" aria-label="分类" placeholder="不预设" empty-label="不预设" :options="categoryOptions" />
+          </div>
+          <div v-else class="field">
+            <span>转入账户</span>
+            <AppleSelect v-model="toAccount" aria-label="转入账户" placeholder="不预设" empty-label="不预设" :options="fundingOptions" />
+          </div>
+          <div class="field">
+            <span>{{ txKind === 'transfer' ? '转出账户' : '资金账户' }}</span>
+            <AppleSelect v-model="account" aria-label="资金账户" placeholder="不预设" empty-label="不预设" :options="fundingOptions" />
+          </div>
         </div>
         <div class="pair">
           <label>默认商户<input v-model="payee" maxlength="200" placeholder="选填" /></label>
@@ -240,11 +247,13 @@ async function removeTemplate(id: string) {
 .editor h3 { margin:0; font-size:15px; font-weight:650; }
 .small-btn { min-height:32px; font-size:13px; }
 .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
-.editor label:not(.pin-check) { display:grid; gap:5px; font-size:13px; color:var(--muted); min-width:0; }
-.editor input:not([type=checkbox]), .editor select { min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 9px; border-radius:8px; font-size:14px; width:100%; }
+.editor label:not(.pin-check), .editor .field { display:grid; gap:5px; font-size:13px; color:var(--muted); min-width:0; }
+.editor input:not([type=checkbox]) { min-height:40px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 9px; border-radius:8px; font-size:14px; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
 .pin-check { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--ink); }
 @media(max-width:767px) {
-  .v5-tpl-drawer { top:auto; width:100%; max-height:90dvh; border-left:none; border-radius:20px 20px 0 0; padding:14px 16px max(18px,env(safe-area-inset-bottom)); }
-  .editor input:not([type=checkbox]), .editor select { font-size:16px; }
+  .v5-tpl-drawer { top:auto; width:100%; max-height:90dvh; border-left:none; border-radius:24px 24px 0 0; padding:14px 16px max(18px,env(safe-area-inset-bottom)); }
+  .v5-tpl-drawer::before { content:''; width:42px; height:5px; border-radius:999px; background:var(--line-strong); margin:0 auto 4px; }
+  .pair { grid-template-columns:1fr; }
+  .editor input:not([type=checkbox]) { font-size:16px; min-height:44px; }
 }
 </style>

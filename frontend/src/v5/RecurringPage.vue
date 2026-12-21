@@ -2,7 +2,8 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { Check, Play, Plus, RefreshCw, SkipForward, Trash2 } from 'lucide-vue-next'
 import { isPositive } from '../utils/decimal'
-import type { AccountList } from './accounts'
+import { accountSelectOptions, type AccountList } from './accounts'
+import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import { SHELL_KEY } from './shell'
 import { activeByRoot } from './transactions'
@@ -75,8 +76,48 @@ const expenseAccounts = computed(() => activeByRoot(accounts.value, ['Expenses']
 const incomeAccounts = computed(() => activeByRoot(accounts.value, ['Income']))
 const fundingAccounts = computed(() => activeByRoot(accounts.value, ['Assets', 'Liabilities']))
 const categoryAccounts = computed(() => (txKind.value === 'income' ? incomeAccounts.value : expenseAccounts.value))
+const fundingOptions = computed(() => accountSelectOptions(fundingAccounts.value))
+const categoryOptions = computed(() => accountSelectOptions(categoryAccounts.value))
+const toAccountOptions = computed(() => accountSelectOptions(fundingAccounts.value.filter(a => a.name !== account.value)))
+const modeOptions: SelectOption[] = [
+  { value: 'confirm', label: '待确认提醒', hint: '可改实付金额' },
+  { value: 'auto', label: '自动入账', hint: '7天内补跑' },
+]
+const txKindOptions: SelectOption[] = [
+  { value: 'expense', label: '支出' },
+  { value: 'income', label: '收入' },
+  { value: 'transfer', label: '转账' },
+]
+const frequencyOptions: SelectOption[] = [
+  { value: 'monthly', label: '每月' },
+  { value: 'weekly', label: '每周' },
+  { value: 'daily', label: '每天' },
+  { value: 'yearly', label: '每年' },
+]
 const pendingRuns = computed(() => runs.value.filter(r => r.status === 'pending_confirm'))
 const historyRuns = computed(() => runs.value.filter(r => r.status !== 'pending_confirm'))
+const canSaveRule = computed(() =>
+  !savingRule.value &&
+  !!name.value.trim() &&
+  isPositive(amount.value) &&
+  !!account.value &&
+  (txKind.value === 'transfer' ? !!toAccount.value && toAccount.value !== account.value : !!category.value),
+)
+
+function reconcileDefaults() {
+  const funds = fundingAccounts.value
+  if (!funds.some(a => a.name === account.value)) account.value = funds[0]?.name ?? ''
+  if (txKind.value === 'transfer') {
+    if (!funds.some(a => a.name === toAccount.value) || toAccount.value === account.value) {
+      toAccount.value = funds.find(a => a.name !== account.value)?.name ?? ''
+    }
+    return
+  }
+  const cats = categoryAccounts.value
+  if (!cats.some(a => a.name === category.value)) category.value = cats[0]?.name ?? ''
+}
+
+watch([txKind, account], reconcileDefaults)
 
 const freqLabels: Record<string, string> = { daily: '每天', weekly: '每周', monthly: '每月', yearly: '每年' }
 const statusLabels: Record<string, string> = { executed: '已入账', skipped: '已跳过', failed: '失败', pending_confirm: '待确认' }
@@ -95,8 +136,7 @@ async function load() {
     runs.value = (await runRes.json()).runs ?? []
     if (aRes.ok) {
       accountList.value = await aRes.json()
-      if (!category.value && expenseAccounts.value.length) category.value = expenseAccounts.value[0]!.name
-      if (!account.value && fundingAccounts.value.length) account.value = fundingAccounts.value[0]!.name
+      reconcileDefaults()
     }
   } catch {
     error.value = '无法读取周期记账数据，请检查账本投影。'
@@ -120,7 +160,7 @@ watch(phase, state => {
 onMounted(load)
 
 async function createRule() {
-  if (savingRule.value || !name.value.trim() || !isPositive(amount.value)) return
+  if (!canSaveRule.value) return
   savingRule.value = true
   error.value = ''
   notice.value = ''
@@ -246,43 +286,25 @@ async function removeRule(rule: Rule) {
       <h2>新建周期规则</h2>
       <div class="grid-2">
         <label class="field"><span>规则名称</span><input v-model="name" required maxlength="60" placeholder="如：房租 / 订阅" aria-label="规则名称" /></label>
-        <label class="field"><span>执行模式</span>
-          <select v-model="mode" aria-label="执行模式">
-            <option value="confirm">待确认提醒（可改实付金额）</option>
-            <option value="auto">自动入账（7天内补跑）</option>
-          </select>
-        </label>
-        <label class="field"><span>交易类型</span>
-          <select v-model="txKind" aria-label="周期交易类型">
-            <option value="expense">支出</option>
-            <option value="income">收入</option>
-            <option value="transfer">转账</option>
-          </select>
-        </label>
+        <div class="field"><span>执行模式</span>
+          <AppleSelect v-model="mode" aria-label="执行模式" placeholder="选择执行模式" :options="modeOptions" :searchable="false" />
+        </div>
+        <div class="field"><span>交易类型</span>
+          <AppleSelect v-model="txKind" aria-label="周期交易类型" placeholder="选择交易类型" :options="txKindOptions" :searchable="false" />
+        </div>
         <label class="field"><span>金额</span><input v-model="amount" inputmode="decimal" placeholder="如 2000.00" aria-label="周期金额" required /></label>
-        <label v-if="txKind !== 'transfer'" class="field"><span>分类</span>
-          <select v-model="category" aria-label="周期分类" required>
-            <option v-for="a in categoryAccounts" :key="a.name" :value="a.name">{{ a.alias }}</option>
-          </select>
-        </label>
-        <label v-else class="field"><span>转入账户</span>
-          <select v-model="toAccount" aria-label="周期转入账户" required>
-            <option v-for="a in fundingAccounts" :key="a.name" :value="a.name">{{ a.alias }}</option>
-          </select>
-        </label>
-        <label class="field"><span>资金账户</span>
-          <select v-model="account" aria-label="周期资金账户" required>
-            <option v-for="a in fundingAccounts" :key="a.name" :value="a.name">{{ a.alias }}</option>
-          </select>
-        </label>
-        <label class="field"><span>频率</span>
-          <select v-model="frequency" aria-label="周期频率">
-            <option value="monthly">每月</option>
-            <option value="weekly">每周</option>
-            <option value="daily">每天</option>
-            <option value="yearly">每年</option>
-          </select>
-        </label>
+        <div class="field"><span>{{ txKind === 'transfer' ? '转出账户' : txKind === 'income' ? '收款账户' : '付款账户' }}</span>
+          <AppleSelect v-model="account" aria-label="周期资金账户" placeholder="选择账户" :options="fundingOptions" />
+        </div>
+        <div v-if="txKind !== 'transfer'" class="field"><span>{{ txKind === 'income' ? '收入分类' : '支出分类' }}</span>
+          <AppleSelect v-model="category" aria-label="周期分类" placeholder="选择分类" :options="categoryOptions" />
+        </div>
+        <div v-else class="field"><span>转入账户</span>
+          <AppleSelect v-model="toAccount" aria-label="周期转入账户" placeholder="选择转入账户" :options="toAccountOptions" />
+        </div>
+        <div class="field"><span>频率</span>
+          <AppleSelect v-model="frequency" aria-label="周期频率" placeholder="选择频率" :options="frequencyOptions" :searchable="false" />
+        </div>
         <label v-if="frequency === 'monthly'" class="field"><span>每月几日（1–31，月末自动钳位）</span>
           <input v-model="dayOfMonth" type="number" min="1" max="31" aria-label="每月执行日" />
         </label>
@@ -291,7 +313,7 @@ async function removeRule(rule: Rule) {
       </div>
       <footer class="form-foot">
         <button type="button" @click="showForm = false">取消</button>
-        <button type="submit" class="primary" :disabled="savingRule || !name.trim() || !isPositive(amount)">保存规则</button>
+        <button type="submit" class="primary" :disabled="!canSaveRule">保存规则</button>
       </footer>
     </form>
 
@@ -364,16 +386,18 @@ async function removeRule(rule: Rule) {
 </template>
 
 <style scoped>
-.rec-page { max-width:1140px; display:grid; gap:16px; }
+.rec-page { max-width:1140px; display:grid; gap:18px; }
 .page-head, .head-actions, .card-head, .form-foot, .rule-right, .run-actions, .title-line { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .title-line { justify-content:flex-start; }
 .page-head h1 { margin:4px 0 0; }
-.section-card, .form-card { display:grid; gap:12px; }
+.section-card, .form-card { display:grid; gap:14px; }
 .section-card h2, .form-card h2 { margin:0; font-size:16px; }
-.warn-box { padding:12px 14px; border-radius:12px; background:#fef3c7; color:#92400e; font-size:13px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.warn-box { padding:12px 14px; border-radius:var(--radius-md); background:var(--warn-soft); color:var(--warn); font-size:13px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.grid-2 > * { min-width:0; }
 .field { display:grid; gap:5px; font-size:13px; color:var(--muted); min-width:0; }
-.field input, .field select, .override-input { min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; }
+.field input, .field select, .override-input { min-height:40px; border:1px solid var(--line); background:var(--subtle); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
+.field select { text-overflow:ellipsis; }
 .override-input { width:160px; }
 .list li { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 0; border-top:1px solid var(--line); }
 .list li:first-child { border-top:none; }
@@ -381,7 +405,7 @@ async function removeRule(rule: Rule) {
 .rule-right :deep(.money) { font-size:15px; margin:0; }
 .badge { padding:2px 8px; border-radius:999px; font-size:12px; background:var(--bg); border:1px solid var(--line); color:var(--muted); }
 .check-label { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); }
-.del-btn { color:#dc2626; min-width:36px; }
+.del-btn { color:var(--expense); min-width:36px; }
 .muted { color:var(--muted); font-size:13px; margin:0; }
-@media(max-width:767px) { .grid-2 { grid-template-columns:1fr; } .override-input { width:100%; } }
+@media(max-width:767px) { .rec-page .v5-toolbar { align-items:stretch; } .head-actions { width:100%; } .head-actions > * { flex:1; } .grid-2 { grid-template-columns:1fr; } .field input, .field select { font-size:16px; min-height:44px; } .override-input { width:100%; font-size:16px; min-height:44px; } .run-actions { width:100%; } .run-actions > * { flex:1; min-height:44px; } }
 </style>

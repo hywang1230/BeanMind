@@ -55,4 +55,12 @@ describe('Frontend v5 architecture invariants', () => {
     expect(pkg.version).toBe('5.0.0')
     expect(healthSrc).toContain("appVersion = '5.0.0'")
   })
+
+  it('uses AppleSelect instead of native select controls in v5', () => {
+    const offenders = Object.entries(allSources)
+      .filter(([file]) => file.includes('/v5/'))
+      .filter(([, content]) => /<select[\s>]|<option[\s>]/.test(content))
+      .map(([file]) => file)
+    expect(offenders).toEqual([])
+  })
 })

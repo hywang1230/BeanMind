@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeftRight, Briefcase, CheckSquare, Coins, RotateCcw, Search, ShieldAlert, ShoppingBag, X } from 'lucide-vue-next'
-import type { Account } from './accounts'
+import { accountSelectOptions, type Account } from './accounts'
+import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import TransactionDetailDrawer from './TransactionDetailDrawer.vue'
 import { SHELL_KEY } from './shell'
@@ -90,6 +91,19 @@ const quickKindTabs: Array<[string, string]> = [
   ['transfer', '转账'],
   ['refund', '退款'],
 ]
+const txKindOptions: SelectOption[] = [
+  { value: 'expense', label: '支出' },
+  { value: 'income', label: '收入' },
+  { value: 'transfer', label: '转账' },
+  { value: 'refund', label: '退款' },
+  { value: 'split', label: '拆分' },
+  { value: 'opening', label: '期初' },
+]
+const flagFilterOptions: SelectOption[] = [
+  { value: '*', label: '已核对 (*)' },
+  { value: '!', label: '待核对 (!)' },
+]
+const batchCategoryOptions = computed(() => accountSelectOptions(batchCategories.value))
 
 function kindChipClass(kind: string): string {
   if (kind === 'expense' || kind === 'split') return 'expense'
@@ -213,7 +227,7 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   const target = event.target as HTMLElement | null
-  if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return
+  if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable || target.closest('.apple-select'))) return
   if (!items.value.length) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
@@ -269,20 +283,26 @@ onBeforeUnmount(() => {
         >{{ lbl }}</button>
       </div>
 
-      <select v-model="txKind" aria-label="按类型筛选" class="compact-select">
-        <option value="">全部类型</option>
-        <option value="expense">支出</option>
-        <option value="income">收入</option>
-        <option value="transfer">转账</option>
-        <option value="refund">退款</option>
-        <option value="split">拆分</option>
-        <option value="opening">期初</option>
-      </select>
-      <select v-model="flagFilter" aria-label="按核对状态筛选" class="compact-select">
-        <option value="">全部状态</option>
-        <option value="*">已核对 (*)</option>
-        <option value="!">待核对 (!)</option>
-      </select>
+      <div class="filter-select">
+        <AppleSelect
+          v-model="txKind"
+          aria-label="按类型筛选"
+          placeholder="全部类型"
+          empty-label="全部类型"
+          :options="txKindOptions"
+          :searchable="false"
+        />
+      </div>
+      <div class="filter-select">
+        <AppleSelect
+          v-model="flagFilter"
+          aria-label="按核对状态筛选"
+          placeholder="全部状态"
+          empty-label="全部状态"
+          :options="flagFilterOptions"
+          :searchable="false"
+        />
+      </div>
       <input v-model="startDate" type="date" aria-label="开始日期" class="compact-date" />
       <input v-model="endDate" type="date" aria-label="结束日期" class="compact-date" />
       <button v-if="hasFilters" type="button" class="secondary-btn reset-btn" @click="clearFilters">清空筛选</button>
@@ -296,20 +316,25 @@ onBeforeUnmount(() => {
     <p v-if="batchNotice" class="eyebrow" role="status">{{ batchNotice }}</p>
     <section v-if="checkedIds.length" class="panel batch-bar" aria-label="批量操作工具栏">
       <strong><CheckSquare :size="15" />已选 {{ checkedIds.length }} 笔</strong>
-      <button type="button" :disabled="batchLocked" @click="runBatch('set_flag', { flag: '*' })">标已核对 (*)</button>
-      <button type="button" :disabled="batchLocked" @click="runBatch('set_flag', { flag: '!' })">标待核对 (!)</button>
+      <button type="button" class="batch-flag" :disabled="batchLocked" @click="runBatch('set_flag', { flag: '*' })">标已核对 (*)</button>
+      <button type="button" class="batch-flag" :disabled="batchLocked" @click="runBatch('set_flag', { flag: '!' })">标待核对 (!)</button>
       <div class="batch-group">
-        <select v-model="batchTargetCategory" aria-label="批量目标分类">
-          <option value="">改分类…</option>
-          <option v-for="c in batchCategories" :key="c.name" :value="c.name">{{ c.alias }}</option>
-        </select>
+        <div class="batch-select">
+          <AppleSelect
+            v-model="batchTargetCategory"
+            aria-label="批量目标分类"
+            placeholder="改分类…"
+            empty-label="改分类…"
+            :options="batchCategoryOptions"
+          />
+        </div>
         <button type="button" :disabled="batchLocked || !batchTargetCategory" @click="runBatch('replace_category', { to_account: batchTargetCategory })">应用分类</button>
       </div>
       <div class="batch-group">
         <input v-model="batchTag" placeholder="ASCII标签" aria-label="批量标签" />
         <button type="button" :disabled="batchLocked || !batchTag.trim()" @click="runBatch('add_tag', { tag: batchTag.trim() })">加标签</button>
       </div>
-      <button type="button" :disabled="batchLocked" @click="checkedIds = []">取消选择</button>
+      <button type="button" class="batch-clear" :disabled="batchLocked" @click="checkedIds = []">取消选择</button>
     </section>
     <aside v-if="batchPhase === 'unconfirmed'" class="panel" role="alert">
       批量写入结果未确认，请勿重复提交。
@@ -415,7 +440,7 @@ onBeforeUnmount(() => {
                 <span class="mob-tx-icon" :class="tx.tx_kind">
                   <component :is="txIconComponent(tx.tx_kind)" :size="16" />
                 </span>
-                <span class="tx-card-main">
+              <span class="tx-card-main">
                   <strong>{{ txAccountsSummary(tx) }}</strong>
                   <small v-if="txMemoText(tx)">{{ txMemoText(tx) }}</small>
                   <span v-if="tx.is_complex || tx.refund_summary || tx.tags.length" class="card-badges">
@@ -455,24 +480,25 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.tx-page { display: grid; gap: 12px; }
-.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tx-page { display: grid; gap: 16px; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
 .search-box { position: relative; display: flex; align-items: center; flex: 1 1 220px; min-width: 180px; }
 .search-icon { position: absolute; left: 11px; color: var(--muted-2); pointer-events: none; }
 .search-box input {
-  width: 100%; min-height: 36px; padding: 6px 32px 6px 32px;
+  width: 100%; min-height: 40px; padding: 6px 32px 6px 32px;
   border: 1px solid var(--line); border-radius: var(--radius-md);
-  background: var(--surface); color: var(--ink); font-size: 13.5px;
+  background: var(--subtle); color: var(--ink); font-size: 13.5px;
 }
 .clear-x { position: absolute; right: 3px; min-height: 28px; width: 28px; padding: 0; color: var(--muted); }
-.compact-select, .compact-date {
+.filter-select { flex: 0 1 132px; min-width: 112px; }
+.compact-date {
   min-height: 36px; padding: 5px 9px; border: 1px solid var(--line); border-radius: var(--radius-md);
   background: var(--surface); color: var(--ink); font-size: 12.5px;
 }
 .reset-btn { min-height: 36px; font-size: 12.5px; padding: 5px 10px; }
 .tx-summary-bar {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
-  gap: 8px; font-size: 12.5px; color: var(--muted);
+  gap: 8px; padding: 0 4px; font-size: 12.5px; color: var(--muted);
 }
 .muted { color: var(--muted); font-size: 13.5px; }
 .empty-state { display: grid; gap: 12px; justify-items: center; padding: 32px 18px; text-align: center; }
@@ -480,9 +506,9 @@ onBeforeUnmount(() => {
 .tx-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .tx-table th {
   text-align: left; font-size: 12px; color: var(--muted-2); font-weight: 600;
-  padding: 10px 12px; background: var(--subtle); border-bottom: 1px solid var(--line);
+  padding: 12px; background: var(--subtle); border-bottom: 1px solid var(--line);
 }
-.tx-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.tx-table td { padding: 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .tx-table tbody tr { cursor: pointer; transition: background .1s; }
 .tx-table tbody tr:hover { background: var(--hover); }
 .tx-table tbody tr.selected { background: var(--soft); }
@@ -508,15 +534,18 @@ onBeforeUnmount(() => {
 .day-group { display: grid; gap: 6px; }
 .day-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 2px 0; font-size: 12px; }
 .day-title { margin: 0; font-size: 12px; color: var(--muted-2); font-weight: 600; }
-.day-card { padding: 2px 12px; display: grid; }
+.day-card { padding: 2px 14px; display: grid; box-shadow: var(--shadow-sm); }
 .tx-card-row {
-  width: 100%; justify-content: space-between; text-align: left; padding: 10px 2px;
-  border-radius: 0; color: var(--ink); font-weight: 400; gap: 10px;
+  width: 100%; justify-content: space-between; text-align: left; padding: 13px 2px;
+  border-radius: 0; color: var(--ink); font-weight: 400; gap: 11px;
 }
 .mob-tx-icon {
-  width: 34px; height: 34px; border-radius: 9px; background: var(--subtle);
+  width: 36px; height: 36px; border-radius: 11px; background: var(--subtle);
   display: grid; place-items: center; flex-shrink: 0;
 }
+.mob-tx-icon.expense, .mob-tx-icon.split { background: var(--expense-soft); color: var(--expense); }
+.mob-tx-icon.income, .mob-tx-icon.refund { background: var(--income-soft); color: var(--income); }
+.mob-tx-icon.transfer { background: var(--transfer-soft); color: var(--transfer); }
 .tx-card-main { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .tx-card-main strong { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
 .tx-card-main small { font-size: 11.5px; color: var(--muted-2); margin-left: 0; }
@@ -525,7 +554,8 @@ onBeforeUnmount(() => {
 .batch-bar { padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 .batch-bar strong { display: inline-flex; align-items: center; gap: 5px; color: var(--brand-text); }
 .batch-group { display: flex; align-items: center; gap: 4px; }
-.batch-group select, .batch-group input {
+.batch-select { flex: 0 1 190px; min-width: 130px; max-width: 190px; }
+.batch-group input {
   min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm);
   background: var(--surface); color: var(--ink); font-size: 12.5px; max-width: 130px;
 }
@@ -535,8 +565,30 @@ onBeforeUnmount(() => {
 .tx-card-wrap .tx-card-row { border-top: none; flex: 1; }
 .mobile-chk { flex: none; width: 17px; height: 17px; }
 @media (max-width: 767px) {
-  .desktop-only { display: none; }
-  .mobile-only { display: grid; gap: 10px; }
-  .compact-select, .compact-date { font-size: 13px; flex: 1 1 120px; }
+  .tx-page { gap: 14px; }
+  .mobile-only { display: grid; gap: 14px; }
+  .filter-bar { padding: 10px; border-radius: 16px; }
+  .search-box { flex-basis: 100%; }
+  .search-box input { font-size: 16px; min-height: 44px; }
+  .seg-tabs { width: 100%; justify-content: space-between; }
+  .seg-tabs button { flex: 1; }
+  .filter-select { flex: 1 1 120px; }
+  .compact-date { font-size: 16px; flex: 1 1 130px; min-width: 0; min-height: 44px; }
+  .reset-btn { min-height: 44px; }
+  .batch-select { flex: 1 1 140px; max-width: none; }
+  .batch-bar { position: sticky; top: 58px; z-index: 10; box-shadow: var(--shadow-lg); padding: 10px 12px; gap: 8px; }
+  .batch-bar { gap: 8px; }
+  .batch-bar strong { margin-right: auto; font-size: 12.5px; }
+  .batch-flag, .batch-clear { padding: 6px 8px; min-height: 36px; font-size: 12px; white-space: nowrap; }
+  .batch-flag { order: 1; }
+  .batch-clear { order: 2; }
+  .batch-group { order: 3; flex: 1 1 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .batch-group button { min-height: 44px; white-space: nowrap; }
+  .batch-group input { max-width: none; width: 100%; min-height: 44px; font-size: 16px; }
+  .day-group { gap: 7px; }
+  .day-head { padding: 2px 4px 0; }
+  .day-card { padding: 2px 14px; border-radius: 18px; }
+  .tx-card-row { padding: 13px 0; gap: 10px; }
+  .tx-card-row:active { background: transparent; }
 }
 </style>

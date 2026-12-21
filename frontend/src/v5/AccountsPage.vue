@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight, CornerDownRight, Folder, Plus, Scale, X } fr
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { addAmounts } from '../utils/decimal'
 import { availableCredit, groups, kindLabels, treeRows, type Account, type AccountList, type Group, type Row } from './accounts'
+import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import ReconcileDrawer from './ReconcileDrawer.vue'
 import { usePreferences } from './preferences'
@@ -76,6 +77,12 @@ const draft = ref<{
   date: string; currencies: string; limit: string; code: string; statement: number | ''; due: number | ''; confirmed: boolean
 }>()
 const editingCard = computed(() => draft.value?.kind === 'credit' || draft.value?.kind === 'credit_card')
+const kindOptions = computed<SelectOption[]>(() => {
+  const d = draft.value
+  if (!d) return []
+  const kinds = d.group.kinds.includes(d.kind) ? d.group.kinds : [d.kind, ...d.group.kinds]
+  return kinds.map(kind => ({ value: kind, label: kindLabels[kind] || kind }))
+})
 const titles = { create: '新增', update: '编辑', close: '归档', reopen: '重开' }
 const locked = computed(() => phase.value === 'saving' || phase.value === 'unconfirmed')
 const conflict = computed(() => /CONFLICT|VERSION|HTTP_409/.test(errorCode.value))
@@ -251,12 +258,16 @@ function save() {
             <template v-else>
               <label>中文别名<input v-model="draft.alias" required maxlength="60" placeholder="输入显示名称" /></label>
               <div class="pair">
-                <label v-if="draft.group.kinds.length > 1">账户类型
-                  <select v-model="draft.kind">
-                    <option v-if="!draft.group.kinds.includes(draft.kind)" :value="draft.kind">{{ kindLabels[draft.kind] || draft.kind }}</option>
-                    <option v-for="kind in draft.group.kinds" :key="kind" :value="kind">{{ kindLabels[kind] }}</option>
-                  </select>
-                </label>
+                <div v-if="draft.group.kinds.length > 1" class="field">
+                <span>账户类型</span>
+                <AppleSelect
+                  v-model="draft.kind"
+                  aria-label="账户类型"
+                  :options="kindOptions"
+                  :searchable="false"
+                  :disabled="locked || conflict"
+                />
+              </div>
                 <label>排序权重<input type="number" v-model="draft.order" required step="1" /></label>
               </div>
               <small>同级按权重从小到大排列。</small>
@@ -316,59 +327,39 @@ function save() {
 
 <style scoped>
 .accounts { overflow-wrap: anywhere; }
-header, .filters, .filters label, .folder, footer { display: flex; align-items: center; gap: 8px; }
-header, footer { justify-content: space-between; }
-.toolbar, .filters { flex-wrap: wrap; gap: 10px; }
-.toolbar { margin-bottom: 14px; }
+.toolbar, .filters, .filters label, .folder, footer { display: flex; align-items: center; gap: 8px; }
+.toolbar, footer { justify-content: space-between; }
+.toolbar, .filters { flex-wrap: wrap; gap: 10px; }.toolbar { margin-bottom: 18px; }
 .filters { font-size: 13px; color: var(--muted); }
-input:not([type=checkbox]), select { min-width: 0; min-height: 36px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 5px 10px; border-radius: var(--radius-md); font-size: 13px; }
+input:not([type=checkbox]) { min-width: 0; min-height: 38px; border: 1px solid var(--line); background: var(--subtle); color: var(--ink); padding: 5px 10px; border-radius: var(--radius-md); font-size: 13px; }
 input[type=checkbox] { width: 16px; height: 16px; }
-.group-panel { padding: 0 16px; margin-bottom: 14px; }
-.group-panel header { min-height: 50px; }
+.group-panel { padding: 0 18px; margin-bottom: 16px; }.group-panel header { min-height: 56px; }
 h2 { margin: 0; }
 h2 button { font-size: 14.5px; font-weight: 700; color: var(--ink); padding-left: 2px; }
-li, .empty { border-top:1px solid var(--line); }
-li { display:flex; align-items:center; padding-left:calc(var(--depth) * 20px); }
-.empty, .folder { padding:12px 5px; }
-.empty, .folder, .branch, .arrow, .secondary, .kind { font-size:13px; color:var(--muted); }
-.folder, .edit-row { min-width:0; flex:1; }
-.edit-row { text-align:left; color:var(--ink); font-weight:400; padding:10px 5px; gap:10px; }
-.branch, .arrow { flex:none; }
-.identity { flex:1; min-width:0; }
-.kind, .badge { margin-left:6px; }
-.badge { font-size:12px; color:var(--muted); background:var(--bg); border-radius:6px; padding:2px 5px; }
-.identity small, .numbers small, .description small { display:block; }
-.numbers { max-width:46%; text-align:right; }
-.numbers :deep(.money) { font-size:15px; margin:0; }
-.numbers small :deep(.money) { display:inline; font-size:inherit; color:inherit; font-weight:500; }
+li, .empty { border-top:1px solid var(--line); } li { display:flex; align-items:center; padding-left:calc(var(--depth) * 20px); }
+.empty, .folder { padding:14px 5px; }.empty, .folder, .branch, .arrow, .secondary, .kind { font-size:13px; color:var(--muted); }
+.folder, .edit-row { min-width:0; flex:1; }.edit-row { text-align:left; color:var(--ink); font-weight:400; padding:12px 5px; gap:10px; }
+.branch, .arrow { flex:none; }.identity { flex:1; min-width:0; }.kind, .badge { margin-left:6px; }.badge { font-size:12px; color:var(--muted); background:var(--bg); border-radius:999px; padding:2px 7px; }
+.identity small, .numbers small, .description small { display:block; }.numbers { max-width:46%; text-align:right; }.numbers :deep(.money) { font-size:15px; margin:0; }.numbers small :deep(.money) { display:inline; font-size:inherit; color:inherit; font-weight:500; }
 .child { font-size:13px; gap:4px; margin-left:8px; }
-.accounts :deep(.shade), .accounts :deep(.drawer) { position:fixed; inset:0; z-index:20; }
-.accounts :deep(.shade) { background:rgb(8 16 24 / 36%); }
-.accounts :deep(.drawer) { left:auto; width:460px; background:var(--surface); overflow:auto; overscroll-behavior:contain; padding:20px 24px; }
-.accounts :deep(.drawer h2) { font-size:20px; margin:0; }
-.description, aside { margin:6px 0 20px; color:var(--muted); }
-fieldset { min-width:0; display:grid; gap:16px; }
-fieldset label:not(.choice) { display:grid; gap:6px; min-width:0; }
-fieldset input:not([type=checkbox]), select { width:100%; }
-fieldset small { margin:-10px 0 0; }
-.pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:12px; }
-aside { padding:12px; background:var(--bg); border-radius:12px; margin-top:20px; }
-footer { margin-top:24px; }
-footer .primary { margin-left:auto; }
-@media(max-width:1279px) { .accounts :deep(.drawer) { width:420px; } }
+.accounts :deep(.shade), .accounts :deep(.drawer) { position:fixed; inset:0; z-index:35; }.accounts :deep(.shade) { background:rgba(29,29,31,.42); backdrop-filter:blur(4px); }
+.accounts :deep(.drawer) { left:auto; width:480px; background:var(--surface); overflow:auto; overscroll-behavior:contain; padding:22px 26px; border-left:1px solid var(--line); box-shadow:var(--shadow-lg); }
+.accounts :deep(.drawer h2) { font-size:20px; margin:0; }.accounts :deep(.drawer > header) { display:flex; align-items:center; justify-content:space-between; gap:12px; }.accounts :deep(.drawer > header > button) { flex:none; width:36px; min-height:36px; padding:0; border-radius:10px; color:var(--muted); }.accounts :deep(.drawer > header > button:hover) { background:var(--subtle); color:var(--ink); }.description, aside { margin:6px 0 20px; color:var(--muted); }
+fieldset { min-width:0; display:grid; gap:16px; }fieldset label:not(.choice), fieldset .field { display:grid; gap:6px; min-width:0; }fieldset input:not([type=checkbox]) { width:100%; }fieldset small { margin:-10px 0 0; }
+.pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:12px; }aside { padding:12px; background:var(--bg); border-radius:12px; margin-top:20px; }footer { margin-top:24px; }footer .primary { margin-left:auto; }
+@media(max-width:1279px) { .accounts :deep(.drawer) { width:440px; } }
 @media(max-width:767px) {
-  .toolbar { margin-bottom:14px; }
-  .filters { font-size:13px; gap:6px 12px; }
-  .filters label { gap:5px; min-height:36px; }
-  .filters input[type=date] { padding:4px; min-height:36px; }
-  .group-panel { padding:0 10px; }
-  li { padding-left:calc(var(--depth) * 8px); }
-  .edit-row { gap:6px; }
-  .child { min-width:36px; margin:0; }
-  .child span, .arrow { display:none; }
+  .toolbar { margin-bottom:14px; }.filters { font-size:13px; gap:6px 12px; }.filters label { gap:5px; min-height:36px; }.filters input[type=date] { padding:4px; min-height:36px; }
+  .group-panel { padding:0 10px; } .group-panel header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:48px; } .group-panel header > button { white-space:nowrap; flex:none; } li { padding-left:calc(var(--depth) * 8px); padding-right:4px; }
+  .edit-row { gap:5px; padding:12px 2px; }.identity strong { display:block; font-size:13.5px; }.identity .badge { display:inline-block; margin:3px 4px 0 0; white-space:nowrap; }.identity .kind { display:inline-block; margin:3px 0 0; font-size:12px; }
+  .identity small { font-size:11.5px; }.numbers { max-width:47%; flex:0 1 auto; min-width:0; }.numbers :deep(.money) { font-size:13px; }.numbers small { font-size:11px; }
+  .child { flex:none; width:32px; min-width:32px; min-height:32px; padding:0; margin-left:4px; border-radius:10px; background:var(--subtle); color:var(--muted); }
+  .child:hover:not(:disabled) { background:var(--hover); color:var(--ink); }.child span, .arrow { display:none; }
   .kind { display:block; margin:0; }
-  .numbers :deep(.money) { font-size:14px; }
-  .accounts :deep(.drawer) { top:auto; width:100%; max-height:90dvh; border-radius:20px 20px 0 0; padding:14px 18px max(20px,env(safe-area-inset-bottom)); }
-  fieldset input, select { font-size:16px; }
+  .accounts :deep(.drawer) { top:auto; width:100%; max-height:92dvh; border-left:none; border-radius:24px 24px 0 0; padding:14px 18px 0; }
+  .accounts :deep(.drawer)::before { content:''; width:42px; height:5px; border-radius:999px; background:var(--line-strong); margin:0 auto 8px; }
+  .accounts :deep(.drawer form) { display:flex; flex-direction:column; min-height:0; }
+  .accounts :deep(.drawer footer) { position:sticky; bottom:0; z-index:2; margin:12px -18px 0; padding:12px 18px max(14px,env(safe-area-inset-bottom)); background:var(--surface); border-top:1px solid var(--line); }
+  .accounts :deep(.drawer fieldset input:not([type=checkbox])), fieldset input { font-size:16px; min-height:44px; }
 }
 </style>

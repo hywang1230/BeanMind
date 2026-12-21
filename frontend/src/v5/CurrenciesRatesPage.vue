@@ -2,6 +2,7 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { Globe, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { isPositive } from '../utils/decimal'
+import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import { SHELL_KEY } from './shell'
 import { useOperation } from './useOperation'
 
@@ -54,6 +55,22 @@ const rateVal = ref('')
 
 const locked = computed(() => phase.value === 'saving' || phase.value === 'unconfirmed')
 watch(locked, val => emit('lock', val), { flush: 'sync' })
+
+const currencyOptions = computed<SelectOption[]>(() =>
+  currencies.value.map(c => ({
+    value: c.code,
+    label: c.code,
+    hint: c.display_name,
+    keywords: `${c.code} ${c.display_name} ${c.symbol} ${c.precision}`,
+  })),
+)
+const rateBaseOptions = computed(() => currencyOptions.value.filter(option => option.value !== rateQuote.value))
+
+watch(rateQuote, quote => {
+  if (rateBase.value === quote) {
+    rateBase.value = currencies.value.find(c => c.code !== quote)?.code ?? ''
+  }
+})
 
 async function load() {
   loadError.value = false
@@ -250,17 +267,26 @@ function triggerSafeSync() {
         <h2>手工录入 / 更新汇率</h2>
         <fieldset :disabled="locked" class="grid-4">
           <label class="field"><span>生效日期</span><input v-model="rateDate" type="date" aria-label="汇率日期" required /></label>
-          <label class="field"><span>外币 (Base)</span>
-            <select v-model="rateBase" aria-label="外币代码" required>
-              <option value="" disabled>选择外币</option>
-              <option v-for="c in currencies.filter(x => x.code !== rateQuote)" :key="c.code" :value="c.code">{{ c.code }} {{ c.display_name }}</option>
-            </select>
-          </label>
-          <label class="field"><span>计价币种 (Quote)</span>
-            <select v-model="rateQuote" aria-label="计价币种" required>
-              <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }}</option>
-            </select>
-          </label>
+          <div class="field"><span>外币 (Base)</span>
+            <AppleSelect
+              v-model="rateBase"
+              aria-label="外币代码"
+              placeholder="选择外币"
+              :options="rateBaseOptions"
+              :searchable="false"
+              :disabled="locked"
+            />
+          </div>
+          <div class="field"><span>计价币种 (Quote)</span>
+            <AppleSelect
+              v-model="rateQuote"
+              aria-label="计价币种"
+              placeholder="选择计价币种"
+              :options="currencyOptions"
+              :searchable="false"
+              :disabled="locked"
+            />
+          </div>
           <label class="field"><span>1 外币 = 多少计价币</span><input v-model="rateVal" inputmode="decimal" placeholder="如 7.25" aria-label="汇率数值" required /></label>
         </fieldset>
         <button type="submit" class="primary" :disabled="locked || !rateBase || !isPositive(rateVal)">保存汇率</button>
@@ -286,29 +312,44 @@ function triggerSafeSync() {
 </template>
 
 <style scoped>
-.fx-page { max-width:1140px; display:grid; gap:16px; }
+.fx-page { max-width:1140px; display:grid; gap:18px; }
 .page-head, .safe-panel, .safe-controls, .curr-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .page-head h1 { margin:4px 0 0; }
 .tabs { display:flex; gap:6px; background:var(--surface); padding:4px; border:1px solid var(--line); border-radius:12px; }
 .tabs button { min-height:36px; border-radius:9px; color:var(--muted); font-size:14px; }
 .tabs button.active { background:var(--soft); color:var(--accent); }
-.warn-box { padding:12px 14px; border-radius:12px; background:#fef3c7; color:#92400e; font-size:13px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
-.list-panel, .form-panel { display:grid; gap:12px; }
+.warn-box { padding:12px 14px; border-radius:var(--radius-md); background:var(--warn-soft); color:var(--warn); font-size:13px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.list-panel, .form-panel { display:grid; gap:14px; }
 .list-panel h2, .form-panel h2, .safe-panel h2 { margin:0; font-size:16px; }
-.curr-list li { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+.curr-list li { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:13px 0; border-top:1px solid var(--line); }
 .curr-list li:first-child { border-top:none; }
 .curr-info { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .curr-info small { margin-left:0; font-size:12px; color:var(--muted); }
 .badge { padding:2px 8px; border-radius:999px; font-size:12px; background:var(--bg); border:1px solid var(--line); color:var(--muted); }
 .primary-badge { background:var(--soft); color:var(--accent); border-color:var(--accent); }
-.del-btn { color:#dc2626; min-width:38px; }
+.del-btn { color:var(--expense); min-width:38px; }
 .grid-4 { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
 .field { display:grid; gap:5px; font-size:13px; color:var(--muted); min-width:0; }
-.field input, .field select, .safe-controls input { min-height:40px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; }
+.field input, .safe-controls input { min-height:40px; border:1px solid var(--line); background:var(--subtle); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; }
 .safe-controls input { width:auto; }
 .form-panel .primary { justify-self:start; }
 .muted { color:var(--muted); font-size:13px; margin:4px 0 0; }
 @media(max-width:767px) {
+  .fx-page .v5-toolbar { align-items:stretch; }
+  .fx-page .seg-tabs { width:100%; }
+  .fx-page .seg-tabs button { flex:1; }
   .grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .curr-list li { align-items:flex-start; }
+  .curr-info { flex:1; min-width:0; gap:5px; }
+  .curr-info strong { font-size:13.5px; overflow-wrap:anywhere; }
+  .curr-info small { flex-basis:100%; }
+  .curr-actions { flex:none; flex-wrap:nowrap; gap:6px; }
+  .curr-actions button { white-space:nowrap; min-height:36px; padding:0 9px; }
+  .curr-actions .del-btn { width:36px; min-width:36px; min-height:36px; padding:0; }
+  .field input, .safe-controls input { min-height:44px; font-size:16px; }
+  .safe-controls { width:100%; display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+  .safe-controls > * { width:100%; }
+  .safe-controls button { min-height:44px; justify-content:center; }
+  .form-panel .primary { justify-self:stretch; min-height:44px; }
 }
 </style>

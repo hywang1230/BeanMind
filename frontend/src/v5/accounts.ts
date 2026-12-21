@@ -62,3 +62,58 @@ export function availableCredit(account: Account) {
   if (!code || !account.credit_limit || Object.keys(account.balances).some(c => c !== code)) return null
   return addAmounts(account.credit_limit, account.balances[code] ?? '0')
 }
+
+/** Option label keeps alias/leaf and full Beancount path so duplicate leaf names stay distinguishable. */
+export function accountOptionLabel(account: Pick<Account, 'name' | 'alias'>): string {
+  const parts = account.name.split(':')
+  const leaf = parts[parts.length - 1] || account.name
+  const alias = account.alias.trim()
+  const display = alias && alias !== leaf ? `${alias}（${leaf}）` : leaf
+  return `${display} · ${account.name}`
+}
+
+const rootLabels: Record<string, string> = {
+  Assets: '资产', Liabilities: '负债', Equity: '权益', Expenses: '支出', Income: '收入',
+}
+
+export interface AccountSelectOption {
+  value: string
+  label: string
+  hint?: string
+  keywords?: string
+}
+
+/** Friendly primary name with a compact path context hint; full path stays searchable. */
+export function accountSelectOption(account: Pick<Account, 'name' | 'alias' | 'kind'>): AccountSelectOption {
+  const parts = account.name.split(':')
+  const leaf = parts[parts.length - 1] || account.name
+  const alias = account.alias.trim()
+  const kind = kindLabels[account.kind] ?? ''
+  const label = alias && alias !== leaf ? alias : labels[leaf] || alias || leaf
+
+  const hints: string[] = []
+  if (kind && kind !== label) hints.push(kind)
+  const parents = parts.slice(1, -1)
+  for (const part of parents) {
+    const text = labels[part] ?? part
+    if (text === label || text === kind || (kind && (text.includes(kind) || kind.includes(text)))) continue
+    hints.push(text)
+  }
+  if (alias && alias !== leaf && leaf !== kind) hints.push(labels[leaf] ?? leaf)
+  if (!hints.length) {
+    const root = parts[0] ?? ''
+    if (root) hints.push(rootLabels[root] ?? root)
+    else if (label !== leaf) hints.push(leaf)
+  }
+
+  const keywords = [
+    account.name, account.alias, leaf, account.kind, kind,
+    ...parts, ...parents.map(part => labels[part] ?? ''), labels[leaf] ?? '', rootLabels[parts[0] ?? ''] ?? '',
+  ].filter(Boolean).join(' ')
+
+  return { value: account.name, label, hint: hints.join(' · ') || undefined, keywords }
+}
+
+export function accountSelectOptions(list: Account[]): AccountSelectOption[] {
+  return list.map(accountSelectOption)
+}

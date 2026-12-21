@@ -176,27 +176,27 @@ async function openTimeline(item: TagSummaryItem) {
 </template>
 
 <style scoped>
-.tags-page { max-width:1140px; display:grid; gap:16px; }
+.tags-page { max-width:1140px; display:grid; gap:18px; }
 .page-head, .card-top, .drawer-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .page-head h1 { margin:4px 0 0; }
 .tabs { display:flex; gap:4px; background:var(--surface); padding:4px; border:1px solid var(--line); border-radius:11px; }
 .tabs button { min-height:36px; border-radius:8px; color:var(--muted); font-size:13px; }
 .tabs button.active { background:var(--soft); color:var(--accent); }
-.create-form { display:grid; gap:12px; }
+.create-form { display:grid; gap:14px; background:linear-gradient(135deg,var(--surface),var(--subtle)); }
 .create-form h2 { margin:0; font-size:16px; }
 .create-form .primary { justify-self:start; }
 .row-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 .field { display:grid; gap:5px; font-size:13px; color:var(--muted); }
 .field input { min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 10px; border-radius:9px; font-size:14px; width:100%; }
-.grid-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; }
-.tag-card { flex-direction:column; align-items:stretch; text-align:left; gap:8px; padding:18px; color:var(--ink); font-weight:400; }
-.tag-card:hover { border-color:var(--accent); }
+.grid-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; }
+.tag-card { flex-direction:column; align-items:stretch; text-align:left; gap:10px; padding:20px; color:var(--ink); font-weight:400; transition:transform .15s,border-color .15s; }
+.tag-card:hover { border-color:var(--accent); transform:translateY(-1px); }
 .tag-card small { margin-left:0; font-size:12px; color:var(--muted); }
 .slug-badge { padding:2px 8px; border-radius:999px; font-size:12px; background:var(--bg); border:1px solid var(--line); color:var(--accent); font-weight:600; }
 .stats-2 { display:flex; justify-content:space-between; gap:8px; font-size:13px; color:var(--muted); }
 .stats-2 :deep(.money) { display:inline; font-size:13px; margin:0; color:var(--ink); }
 .v5-shade, .v5-tag-drawer { position:fixed; inset:0; z-index:30; }
-.v5-shade { background:rgb(8 16 24 / 38%); }
+.v5-shade { background:rgba(29,29,31,.42); backdrop-filter:blur(4px); }
 .v5-tag-drawer {
   left:auto; width:460px; max-width:100vw; background:var(--surface); color:var(--ink);
   overflow-y:auto; padding:18px 22px 24px; border-left:1px solid var(--line); display:grid; gap:14px; align-content:start;
@@ -209,10 +209,17 @@ async function openTimeline(item: TagSummaryItem) {
 .tl-list li:first-child { border-top:none; }
 .tl-list small { display:block; margin-left:0; font-size:12px; color:var(--muted); }
 .tl-list :deep(.money) { font-size:14px; margin:0; white-space:nowrap; }
-.warn-box { padding:10px 12px; border-radius:10px; background:#fef3c7; color:#92400e; font-size:13px; }
+.warn-box { padding:10px 12px; border-radius:10px; background:var(--warn-soft); color:var(--warn); font-size:13px; }
 .muted { color:var(--muted); font-size:13px; margin:0; }
 @media(max-width:767px) {
+  .tags-page .v5-toolbar { align-items:stretch; }
+  .tags-page .seg-tabs { width:100%; }
+  .tags-page .seg-tabs button { flex:1; }
   .row-2 { grid-template-columns:1fr; }
-  .v5-tag-drawer { top:auto; width:100%; max-height:92dvh; border-left:none; border-radius:20px 20px 0 0; padding:14px 16px max(18px,env(safe-area-inset-bottom)); }
+  .field input { font-size:16px; min-height:44px; }
+  .tag-card { padding:16px; }
+  .create-form .primary { justify-self:stretch; min-height:44px; }
+  .v5-tag-drawer { top:auto; width:100%; max-height:94dvh; border-left:none; border-radius:24px 24px 0 0; padding:16px 16px max(20px,env(safe-area-inset-bottom)); }
+  .v5-tag-drawer::before { content:''; width:42px; height:5px; border-radius:999px; background:var(--line-strong); margin:0 auto 4px; }
 }
 </style>

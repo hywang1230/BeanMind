@@ -4,8 +4,9 @@ import { BookmarkPlus, Calculator, ChevronDown, ChevronRight, Plus, Trash2, X, Z
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { evaluateAmountExpression } from '../utils/amountExpression'
 import { addAmounts, isPositive, quantizeAmount } from '../utils/decimal'
-import type { Account, AccountList } from './accounts'
+import { accountOptionLabel, accountSelectOptions, type Account, type AccountList } from './accounts'
 import AmountKeypad from './AmountKeypad.vue'
+import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import MoneyText from './MoneyText.vue'
 import { useOperation } from './useOperation'
 import {
@@ -54,7 +55,7 @@ const feeAmount = ref('')
 const feeAccount = ref('')
 const payee = ref('')
 const narration = ref('')
-const flag = ref<'*' | '!'>('*')
+const flag = ref<string>('*')
 const selectedTags = ref<string[]>([])
 const selectedLinks = ref<string[]>([])
 const availableLabels = ref<Array<{ kind: 'tag' | 'link'; slug: string; display_name: string }>>([])
@@ -120,6 +121,18 @@ const isCrossCurrency = computed(() => mode.value === 'transfer' && currency.val
 const feeAccounts = computed(() =>
   activeExpense.value.filter(a => accountSupportsCurrency(a, currency.value)),
 )
+
+const categoryOptions = computed(() => accountSelectOptions(activeCategories.value))
+const fundingOptions = computed(() => accountSelectOptions(activeFunding.value))
+const toAccountOptions = computed(() => accountSelectOptions(activeFunding.value.filter(a => a.name !== funding.value)))
+const feeAccountOptions = computed(() => accountSelectOptions(feeAccounts.value))
+const currencyOptions = computed<SelectOption[]>(() =>
+  commodities.value.map(c => ({ value: c.code, label: c.code, keywords: `${c.code} 币种` })),
+)
+const flagOptions: SelectOption[] = [
+  { value: '*', label: '已核对 (*)' },
+  { value: '!', label: '待核对 (!)' },
+]
 
 const hasExpressionOp = computed(() => /[+-]/.test(amountExpr.value.slice(1)))
 const evaluatedAmount = computed(() => {
@@ -514,22 +527,31 @@ function onKeydown(event: KeyboardEvent) {
         <button type="button" @click="loadSuggestions(); loadAccountsForDay(day)">重试</button>
       </aside>
 
-      <form class="composer-form" @submit.prevent="save">
+      <form class="composer-form" :class="{ 'composer-form-transfer': mode === 'transfer' }" @submit.prevent="save">
         <fieldset :disabled="locked">
-          <div v-if="!splitEnabled" class="amount-box">
-            <label class="amount-label">
-              <span>{{ isCrossCurrency ? '转出本金' : '金额' }} ({{ currency }})</span>
-              <input
-                ref="amountInputRef"
-                v-model="amountExpr"
-                type="text"
-                inputmode="decimal"
-                placeholder="0.00（支持 12.5+8）"
-                autocomplete="off"
-                aria-label="金额"
-              />
+          <div v-if="mode === 'transfer' || !splitEnabled" class="composer-primary" :class="{ 'transfer-primary': mode === 'transfer' }">
+            <div v-if="!splitEnabled" class="amount-box">
+              <label class="amount-label">
+                <span class="amount-caption-row">
+                  <span>{{ isCrossCurrency ? '转出本金' : '金额' }} ({{ currency }})</span>
+                  <small class="amount-hint">支持 12.5+8</small>
+                </span>
+                <input
+                  ref="amountInputRef"
+                  v-model="amountExpr"
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  autocomplete="off"
+                  aria-label="金额"
+                />
+              </label>
+              <p v-if="hasExpressionOp && evaluatedAmount" class="expr-preview" aria-live="polite">= {{ evaluatedAmount }} {{ currency }}</p>
+            </div>
+            <label v-if="mode === 'transfer'" class="transfer-date-card">
+              <span>记账日期</span>
+              <input v-model="day" type="date" aria-label="记账日期" required />
             </label>
-            <p v-if="hasExpressionOp && evaluatedAmount" class="expr-preview" aria-live="polite">= {{ evaluatedAmount }} {{ currency }}</p>
           </div>
 
           <p v-if="inactiveHint" class="warn-hint" role="status">{{ inactiveHint }}</p>
@@ -544,16 +566,14 @@ function onKeydown(event: KeyboardEvent) {
                   type="button"
                   class="pill"
                   :class="{ picked: category === cat.name }"
+                  :title="accountOptionLabel(cat)"
                   @click="category = cat.name"
                 >{{ cat.alias }}</button>
               </div>
-              <label class="field">
+              <div class="field">
                 <span>{{ mode === 'income' ? '收入分类' : '支出分类' }}</span>
-                <select v-model="category" aria-label="分类" required>
-                  <option value="" disabled>选择分类</option>
-                  <option v-for="acc in activeCategories" :key="acc.name" :value="acc.name">{{ acc.alias }} ({{ acc.name }})</option>
-                </select>
-              </label>
+                <AppleSelect v-model="category" aria-label="分类" placeholder="选择分类" :options="categoryOptions" :disabled="locked" />
+              </div>
             </template>
 
             <!-- Inline multi-leg split editor -->
@@ -563,10 +583,13 @@ function onKeydown(event: KeyboardEvent) {
                 <span>合计 {{ totalSplitAmount }}</span>
               </div>
               <div v-for="(leg, index) in splitLegs" :key="index" class="split-row">
-                <select v-model="leg.account" :aria-label="`拆分分类 ${index + 1}`" required>
-                  <option value="" disabled>选择分类</option>
-                  <option v-for="acc in activeCategories" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-                </select>
+                <AppleSelect
+                  v-model="leg.account"
+                  :aria-label="`拆分分类 ${index + 1}`"
+                  placeholder="选择分类"
+                  :options="categoryOptions"
+                  :disabled="locked"
+                />
                 <input
                   v-model="leg.amount"
                   type="text"
@@ -590,17 +613,15 @@ function onKeydown(event: KeyboardEvent) {
                 type="button"
                 class="pill"
                 :class="{ picked: funding === acc.name }"
+                :title="accountOptionLabel(acc)"
                 @click="funding = acc.name"
               >{{ acc.alias }}</button>
             </div>
-            <div class="row-2">
-              <label class="field">
+            <div class="composer-grid-2">
+              <div class="field">
                 <span>{{ mode === 'income' ? '收款账户' : '付款账户' }}</span>
-                <select v-model="funding" aria-label="资金账户" required>
-                  <option value="" disabled>选择账户</option>
-                  <option v-for="acc in activeFunding" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-                </select>
-              </label>
+                <AppleSelect v-model="funding" aria-label="资金账户" :placeholder="mode === 'income' ? '选择收款账户' : '选择付款账户'" :options="fundingOptions" :disabled="locked" />
+              </div>
               <label class="field">
                 <span>记账日期</span>
                 <input v-model="day" type="date" aria-label="记账日期" required />
@@ -610,63 +631,83 @@ function onKeydown(event: KeyboardEvent) {
 
           <!-- Transfer accounts + Cross-currency @@ & Fee -->
           <template v-else>
-            <div class="row-2">
-              <label class="field">
-                <span>转出账户</span>
-                <select v-model="funding" aria-label="转出账户" required>
-                  <option value="" disabled>选择转出</option>
-                  <option v-for="acc in activeFunding" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>转入账户</span>
-                <select v-model="toAccount" aria-label="转入账户" required>
-                  <option value="" disabled>选择转入</option>
-                  <option v-for="acc in activeFunding.filter(a => a.name !== funding)" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-                </select>
-              </label>
-            </div>
-            <div class="row-2">
-              <label class="field">
-                <span>转出币种</span>
-                <select v-model="currency" aria-label="转出币种" :disabled="selectedFromObj?.currencies.length === 1">
-                  <option v-for="c in commodities" :key="c.code" :value="c.code">{{ c.code }}</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>转入币种</span>
-                <select v-model="targetCurrency" aria-label="转入币种" :disabled="selectedToObj?.currencies.length === 1">
-                  <option v-for="c in commodities" :key="c.code" :value="c.code">{{ c.code }}</option>
-                </select>
-              </label>
-            </div>
+            <div class="transfer-layout">
+              <div class="transfer-accounts">
+                <section class="transfer-account-card" aria-label="转出账户与币种">
+                  <header class="transfer-card-head">
+                    <span class="transfer-badge">转出</span>
+                    <span class="transfer-card-note">扣款账户与币种</span>
+                  </header>
+                  <div class="transfer-field">
+                    <span>转出账户</span>
+                    <AppleSelect v-model="funding" aria-label="转出账户" placeholder="选择转出账户" :options="fundingOptions" :disabled="locked" />
+                  </div>
+                  <div class="transfer-currency-row">
+                    <span class="transfer-currency-label">转出币种</span>
+                    <div class="transfer-currency-control">
+                      <AppleSelect
+                        v-model="currency"
+                        aria-label="转出币种"
+                        placeholder="选择币种"
+                        :options="currencyOptions"
+                        :searchable="false"
+                        :disabled="locked || selectedFromObj?.currencies.length === 1"
+                      />
+                    </div>
+                  </div>
+                </section>
 
-            <section v-if="isCrossCurrency" class="fx-box" aria-label="跨币种换汇与手续费">
-              <label class="field">
-                <span>转入金额 ({{ targetCurrency }})</span>
-                <input v-model="targetAmount" type="text" inputmode="decimal" placeholder="实际到账金额" aria-label="转入金额" required />
-              </label>
-              <p v-if="rateText" class="fx-meta">隐含汇率：1 {{ targetCurrency }} ≈ {{ rateText }} {{ currency }}</p>
-              <div class="row-2">
-                <label class="field">
-                  <span>手续费另扣 ({{ currency }}，选填)</span>
-                  <input v-model="feeAmount" type="text" inputmode="decimal" placeholder="0.00" aria-label="手续费金额" />
-                </label>
-                <label class="field">
-                  <span>手续费科目</span>
-                  <select v-model="feeAccount" aria-label="手续费科目" :required="isPositive(feeAmount)">
-                    <option value="">选择手续费科目</option>
-                    <option v-for="acc in feeAccounts" :key="acc.name" :value="acc.name">{{ acc.alias }}</option>
-                  </select>
-                </label>
+                <section class="transfer-account-card" aria-label="转入账户与币种">
+                  <header class="transfer-card-head">
+                    <span class="transfer-badge">转入</span>
+                    <span class="transfer-card-note">入账账户与币种</span>
+                  </header>
+                  <div class="transfer-field">
+                    <span>转入账户</span>
+                    <AppleSelect v-model="toAccount" aria-label="转入账户" placeholder="选择转入账户" :options="toAccountOptions" :disabled="locked" />
+                  </div>
+                  <div class="transfer-currency-row">
+                    <span class="transfer-currency-label">转入币种</span>
+                    <div class="transfer-currency-control">
+                      <AppleSelect
+                        v-model="targetCurrency"
+                        aria-label="转入币种"
+                        placeholder="选择币种"
+                        :options="currencyOptions"
+                        :searchable="false"
+                        :disabled="locked || selectedToObj?.currencies.length === 1"
+                      />
+                    </div>
+                  </div>
+                </section>
               </div>
-              <p v-if="totalDebitText" class="fx-meta">合计扣款：<strong>{{ totalDebitText }} {{ currency }}</strong></p>
-            </section>
 
-            <label class="field">
-              <span>记账日期</span>
-              <input v-model="day" type="date" aria-label="记账日期" required />
-            </label>
+              <section v-if="isCrossCurrency" class="fx-box transfer-fx" aria-label="跨币种换汇与手续费">
+                <label class="field">
+                  <span>转入金额 ({{ targetCurrency }})</span>
+                  <input v-model="targetAmount" type="text" inputmode="decimal" placeholder="实际到账金额" aria-label="转入金额" required />
+                </label>
+                <p v-if="rateText" class="fx-meta">隐含汇率：1 {{ targetCurrency }} ≈ {{ rateText }} {{ currency }}</p>
+                <div class="composer-grid-2">
+                  <label class="field">
+                    <span>手续费另扣 ({{ currency }}，选填)</span>
+                    <input v-model="feeAmount" type="text" inputmode="decimal" placeholder="0.00" aria-label="手续费金额" />
+                  </label>
+                  <div class="field">
+                    <span>手续费科目</span>
+                    <AppleSelect
+                      v-model="feeAccount"
+                      aria-label="手续费科目"
+                      placeholder="选择手续费科目"
+                      empty-label="不指定手续费科目"
+                      :options="feeAccountOptions"
+                      :disabled="locked"
+                    />
+                  </div>
+                </div>
+                <p v-if="totalDebitText" class="fx-meta">合计扣款：<strong>{{ totalDebitText }} {{ currency }}</strong></p>
+              </section>
+            </div>
           </template>
 
           <label class="field">
@@ -675,26 +716,40 @@ function onKeydown(event: KeyboardEvent) {
           </label>
 
           <!-- More options toggle -->
-          <button type="button" class="more-toggle" :aria-expanded="showMore" @click="showMore = !showMore">
-            <component :is="showMore ? ChevronDown : ChevronRight" :size="16" />
-            更多选项（币种 / 商户联想 / 核对标记 / 拆分 / 存模板）
+          <button type="button" class="more-toggle" :class="{ open: showMore }" :aria-expanded="showMore" @click="showMore = !showMore">
+            <span class="more-toggle-main">
+              <component :is="showMore ? ChevronDown : ChevronRight" :size="17" class="more-toggle-chevron" />
+              <span class="more-toggle-copy">
+                <strong>更多选项</strong>
+                <small>{{ mode === 'transfer' ? '商户联想 · 核对标记 · 存模板' : '币种 · 商户联想 · 核对标记 · 拆分 · 存模板' }}</small>
+              </span>
+            </span>
           </button>
 
           <div v-if="showMore" class="more-panel">
-            <div class="row-2">
-              <label v-if="mode !== 'transfer'" class="field">
+            <div class="composer-grid-2" :class="{ single: mode === 'transfer' }">
+              <div v-if="mode !== 'transfer'" class="field">
                 <span>币种</span>
-                <select v-model="currency" aria-label="币种">
-                  <option v-for="c in commodities" :key="c.code" :value="c.code">{{ c.code }}</option>
-                </select>
-              </label>
-              <label class="field">
+                <AppleSelect
+                  v-model="currency"
+                  aria-label="币种"
+                  placeholder="选择币种"
+                  :options="currencyOptions"
+                  :searchable="false"
+                  :disabled="locked"
+                />
+              </div>
+              <div class="field">
                 <span>核对状态</span>
-                <select v-model="flag" aria-label="核对状态">
-                  <option value="*">已核对 (*)</option>
-                  <option value="!">待核对 (!)</option>
-                </select>
-              </label>
+                <AppleSelect
+                  v-model="flag"
+                  aria-label="核对状态"
+                  placeholder="选择核对状态"
+                  :options="flagOptions"
+                  :searchable="false"
+                  :disabled="locked"
+                />
+              </div>
             </div>
 
             <div class="payee-wrap">
@@ -765,7 +820,7 @@ function onKeydown(event: KeyboardEvent) {
           <button type="button" :disabled="checking" @click="check">核对提交结果</button>
         </aside>
 
-        <div class="keypad-wrap" :class="{ 'desktop-visible': showKeypadDesktop }">
+        <div class="keypad-wrap" :class="{ 'desktop-visible': showKeypadDesktop, 'mobile-sticky': !splitEnabled }">
           <AmountKeypad
             v-if="!splitEnabled"
             v-model="amountExpr"
@@ -790,10 +845,10 @@ function onKeydown(event: KeyboardEvent) {
 <style scoped>
 .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
 .v5-shade, .v5-composer { position:fixed; inset:0; z-index:30; }
-.v5-shade { background: rgba(17, 24, 39, 0.42); }
+.v5-shade { background: rgba(29, 29, 31, .42); backdrop-filter: blur(4px); }
 .v5-composer {
-  left: auto; width: 468px; max-width: 100vw; background: var(--surface); color: var(--ink);
-  overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px 22px;
+  left: auto; width: 492px; max-width: 100vw; background: var(--surface); color: var(--ink);
+  overflow-y: auto; overscroll-behavior: contain; padding: 18px 22px 24px;
   border-left: 1px solid var(--line); box-shadow: var(--shadow-lg);
   display: flex; flex-direction: column; gap: 12px;
 }
@@ -807,31 +862,96 @@ function onKeydown(event: KeyboardEvent) {
   padding-top: 12px; border-top: 1px solid var(--line); margin-top: 4px; flex-shrink: 0;
 }
 .composer-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
-.mode-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; background: var(--subtle); padding: 3px; border-radius: var(--radius-md); flex-shrink: 0; }
-.mode-tabs button { min-height: 32px; border-radius: 6px; color: var(--muted); font-size: 13px; }
+.mode-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; background: var(--subtle); padding: 4px; border-radius: var(--radius-md); flex-shrink: 0; }
+.mode-tabs button { min-height: 36px; border-radius: 9px; color: var(--muted); font-size: 13px; }
 .mode-tabs button.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-sm); }
 .tpl-strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; max-width: 100%; flex-shrink: 0; }
 .chip { flex: none; min-height: 30px; padding: 3px 10px; font-size: 12px; border: 1px solid transparent; background: var(--soft); color: var(--brand-text); border-radius: var(--radius-sm); gap: 4px; font-weight: 600; }
 .chip.picked { border-color: var(--accent); }
 .chip small :deep(.money) { display: inline; font-size: 11.5px; margin: 0; font-weight: 600; color: inherit; }
 .composer-form, fieldset { display: grid; gap: 11px; min-width: 0; }
-.amount-box { background: var(--subtle); border: 1.5px solid var(--line); border-radius: var(--radius-lg); padding: 10px 14px; transition: border-color .15s, background .15s; }
+.composer-primary { min-width: 0; }
+.amount-box { background: var(--subtle); border: 1.5px solid var(--line); border-radius: 20px; padding: 14px 16px; transition: border-color .15s, background .15s; min-width: 0; }
 .amount-box:focus-within { border-color: var(--accent); background: var(--surface); }
 .amount-label { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.amount-label input { font-size: 26px; font-weight: 700; color: var(--ink); background: transparent; border: none; outline: none; padding: 2px 0; width: 100%; }
+.amount-caption-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.amount-caption-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amount-hint { flex: none; font-size: 11px; font-weight: 500; color: var(--muted-2); white-space: nowrap; }
+.amount-label input { font-size: 26px; font-weight: 700; color: var(--ink); background: transparent; border: none; outline: none; padding: 2px 0; width: 100%; min-width: 0; }
 .expr-preview { font-size: 12.5px; color: var(--brand-text); font-weight: 600; margin-top: 3px; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; }
 .pill { min-height: 30px; padding: 4px 10px; font-size: 12.5px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: var(--radius-md); font-weight: 500; }
 .pill.picked { border-color: var(--accent); background: var(--soft); color: var(--brand-text); font-weight: 600; }
 .field { display: grid; gap: 5px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
-.field input, .field select { min-height: 38px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 10px; border-radius: var(--radius-md); font-size: 13.5px; font-weight: 400; width: 100%; }
-.row-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
-.fx-box, .split-box, .more-panel, .tpl-save-box { display:grid; gap:10px; padding:12px; background:var(--bg); border:1px solid var(--line); border-radius:12px; }
+.field input, .field select { min-height: 40px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 10px; border-radius: var(--radius-md); font-size: 13.5px; font-weight: 400; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.field select { text-overflow: ellipsis; }
+.composer-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
+.composer-grid-2.single { grid-template-columns: 1fr; }
+
+/* Transfer layout: amount + date primary row, account cards with subordinate currency controls */
+.transfer-primary { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(142px, 1fr); gap: 10px; align-items: stretch; min-width: 0; }
+.transfer-date-card {
+  display: flex; flex-direction: column; gap: 3px; min-width: 0; box-sizing: border-box;
+  background: var(--subtle); border: 1.5px solid var(--line); border-radius: 20px;
+  padding: 14px 12px; font-size: 12px; font-weight: 600; color: var(--muted);
+  transition: border-color .15s, background .15s;
+}
+.transfer-date-card:focus-within { border-color: var(--accent); background: var(--surface); }
+.transfer-date-card input {
+  flex: 1; width: 100%; min-width: 0; min-height: 0; box-sizing: border-box;
+  border: none; background: transparent; outline: none; padding: 2px 0;
+  color: var(--ink); font-size: 14px; font-weight: 600;
+}
+.transfer-layout { display: grid; gap: 11px; min-width: 0; }
+.transfer-accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+.transfer-account-card {
+  display: grid; gap: 10px; min-width: 0; padding: 12px;
+  background: var(--subtle); border: 1px solid var(--line); border-radius: 16px;
+}
+.transfer-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.transfer-badge {
+  flex: none; display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  background: var(--transfer-soft); color: var(--transfer); font-size: 11.5px; font-weight: 700;
+}
+.transfer-card-note {
+  min-width: 0; font-size: 11.5px; font-weight: 500; color: var(--muted-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.transfer-field { display: grid; gap: 5px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.transfer-account-card :deep(.as-value) { gap: 6px; }
+.transfer-account-card :deep(.as-primary) { flex: none; max-width: 58%; }
+.transfer-account-card :deep(.as-trigger-hint) { flex: 1 1 0; min-width: 0; }
+.transfer-currency-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 112px); align-items: center;
+  gap: 8px; min-width: 0; padding-top: 9px; border-top: 1px solid var(--line);
+}
+.transfer-currency-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.transfer-currency-control { min-width: 0; }
+.transfer-currency-control :deep(.as-trigger) { min-height: 36px; padding: 4px 8px; border-radius: 10px; font-size: 13px; }
+.transfer-currency-control :deep(.as-primary) { font-size: 13px; font-weight: 600; }
+.transfer-currency-control :deep(.as-trigger-hint) { font-size: 11px; }
+.transfer-fx { margin-top: 0; }
+
+.fx-box, .split-box, .more-panel, .tpl-save-box { display:grid; gap:10px; padding:12px; background:var(--bg); border:1px solid var(--line); border-radius:12px; min-width:0; }
 .fx-meta { font-size:13px; color:var(--muted); }
-.split-row { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto; gap:8px; align-items:center; }
-.split-row select, .split-row input { min-height:38px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 8px; border-radius:8px; font-size:14px; min-width:0; }
+.split-row { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto; gap:8px; align-items:center; min-width:0; }
+.split-row select, .split-row input { min-height:40px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:6px 8px; border-radius:8px; font-size:14px; min-width:0; max-width:100%; box-sizing:border-box; }
+.split-row select { text-overflow:ellipsis; }
 .icon-btn { min-height:36px; width:36px; padding:0; color:var(--muted); }
-.link-btn, .more-toggle { justify-content:flex-start; min-height:36px; padding:4px 6px; font-size:13px; color:var(--accent); }
+.link-btn { justify-content:flex-start; min-height:36px; padding:4px 6px; font-size:13px; color:var(--accent); }
+.more-toggle {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 48px; padding: 9px 12px; text-align: left; box-sizing: border-box;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: var(--radius-md); box-shadow: 0 1px 2px rgba(29, 29, 31, .03);
+}
+.more-toggle:hover:not(:disabled) { background: var(--subtle); border-color: var(--line-strong); color: var(--ink); }
+.more-toggle.open { background: var(--subtle); border-color: var(--line-strong); }
+.more-toggle-main { display: inline-flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.more-toggle-chevron { flex: none; color: var(--muted); }
+.more-toggle-copy { display: grid; gap: 2px; min-width: 0; }
+.more-toggle-copy strong { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.3; }
+.more-toggle-copy small { font-size: 11.5px; font-weight: 400; color: var(--muted-2); line-height: 1.35; }
 .payee-wrap { position:relative; }
 .payee-list { margin-top:4px; border:1px solid var(--line); background:var(--surface); border-radius:10px; overflow:hidden; }
 .payee-list button { width:100%; justify-content:space-between; min-height:36px; padding:6px 10px; border-radius:0; color:var(--ink); font-weight:500; font-size:13px; }
@@ -839,7 +959,7 @@ function onKeydown(event: KeyboardEvent) {
 .secondary-btn { border:1px solid var(--line); background:var(--surface); color:var(--ink); font-size:13px; min-height:36px; padding:4px 10px; }
 .tpl-checks { display:flex; gap:14px; font-size:13px; color:var(--ink); }
 .tpl-checks label { display:flex; align-items:center; gap:6px; }
-.warn-hint { font-size:13px; color:#b45309; background:#fef3c7; padding:8px 10px; border-radius:8px; }
+.warn-hint { font-size:13px; color:var(--warn); background:var(--warn-soft); padding:8px 10px; border-radius:8px; }
 .alert-box { padding:12px; background:var(--bg); border:1px solid var(--line); border-radius:12px; font-size:13px; color:var(--muted); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .keypad-wrap { display:none; }
 .keypad-wrap.desktop-visible { display:block; }
@@ -847,12 +967,33 @@ function onKeydown(event: KeyboardEvent) {
 @media(max-width:1279px) { .v5-composer { width:420px; } }
 @media(max-width:767px) {
   .desktop-keypad-btn { display:none; }
+  .v5-composer::before { content: ''; width: 42px; height: 5px; border-radius: 999px; background: var(--line-strong); margin: -4px auto 2px; }
+  .composer-head { padding-bottom: 12px; }
   .v5-composer {
-    top:auto; width:100%; max-height:92dvh; border-left:none; border-radius:20px 20px 0 0;
-    padding:14px 16px max(16px,env(safe-area-inset-bottom));
+    top:auto; width:100%; max-height:94dvh; border-left:none; border-radius:24px 24px 0 0;
+    padding:16px 16px 0;
   }
-  .field input, .field select, .split-row input, .split-row select { font-size:16px; }
-  .keypad-wrap { display:block; }
+  .composer-grid-2 { grid-template-columns:1fr; }
+  .transfer-primary { grid-template-columns:1fr; }
+  .transfer-accounts { grid-template-columns:1fr; }
+  .transfer-date-card {
+    flex-direction: row; align-items: center; justify-content: space-between;
+    min-height: 52px; padding: 8px 12px; border-radius: 16px;
+  }
+  .transfer-date-card > span { flex: none; }
+  .transfer-date-card input { flex: 0 1 180px; width: auto; min-height: 40px; font-size: 16px; text-align: right; }
+  .transfer-currency-row { grid-template-columns: minmax(0, 1fr) minmax(0, 132px); }
+  .transfer-currency-control :deep(.as-trigger) { min-height: 44px; padding: 6px 10px; font-size: 16px; }
+  .transfer-currency-control :deep(.as-primary) { font-size: 16px; }
+  .field input, .field select, .split-row input, .split-row select { font-size:16px; min-height:44px; }
+  .keypad-wrap { display:none; }
+  .keypad-wrap.mobile-sticky {
+    display:block; position:sticky; bottom:0; z-index:2;
+    margin:0 -16px; padding:10px 16px max(18px,env(safe-area-inset-bottom));
+    background:var(--surface); border-top:1px solid var(--line);
+    box-shadow:0 -10px 24px color-mix(in srgb, var(--bg) 70%, transparent);
+  }
+  .composer-foot { padding:12px 0 max(18px, env(safe-area-inset-bottom)); }
   .composer-foot.mobile-hide { display:none; }
 }
 </style>

@@ -52,6 +52,15 @@ describe('TransactionsPage & DetailDrawer', () => {
     const page = mount(TransactionsPage, { global: { plugins: [pinia] }, attachTo: document.body })
     await flushPromises()
     expect(page.text()).toContain('苹果官网')
+    expect(page.findAll('select')).toHaveLength(0)
+
+    await page.get('[role="combobox"][aria-label="按类型筛选"]').trigger('click')
+    await flushPromises()
+    const incomeOption = page.findAll('[role="option"]').find(o => o.get('strong').text() === '收入')!
+    expect(incomeOption).toBeTruthy()
+    await incomeOption.trigger('click')
+    await flushPromises()
+    expect(fetch.mock.calls.some(call => String(call[0]).includes('tx_kind=income'))).toBe(true)
 
     // Load more via cursor
     await page.get('.load-more button').trigger('click')
@@ -120,6 +129,9 @@ describe('TransactionsPage & DetailDrawer', () => {
     editBtn2.click()
     await flushPromises()
     const editForm = document.body.querySelector('form.edit-form') as HTMLFormElement
+    expect(document.body.querySelectorAll('select')).toHaveLength(0)
+    expect(document.body.querySelector('[role="combobox"][aria-label="编辑核对状态"]')).toBeTruthy()
+    expect(document.body.querySelector('[role="combobox"][aria-label="编辑分录账户 1"]')).toBeTruthy()
     editForm.dispatchEvent(new Event('submit', { cancelable: true }))
     await flushPromises()
     expect(document.body.textContent).toContain('该交易已在其他页面修改')
@@ -131,6 +143,9 @@ describe('TransactionsPage & DetailDrawer', () => {
     const refundBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('记录退款')) as HTMLButtonElement
     refundBtn.click()
     await flushPromises()
+    expect(document.body.querySelectorAll('select')).toHaveLength(0)
+    const receivedTrigger = document.body.querySelector('[role="combobox"][aria-label="退款收款账户"]')
+    expect(receivedTrigger?.textContent).toContain('信用卡')
     const amtInput = document.body.querySelector('input[aria-label="退款金额"]') as HTMLInputElement
     amtInput.value = '350'
     amtInput.dispatchEvent(new Event('input'))
@@ -146,6 +161,51 @@ describe('TransactionsPage & DetailDrawer', () => {
     await flushPromises()
     const refundPost = fetch.mock.calls.find(c => c[0] === '/api/v1/transactions/tx-1/refund')
     expect(JSON.parse(refundPost![1].body)).toMatchObject({ amount: '350', confirm_over_limit: true })
+  })
+
+  it('renders friendly expense account options for partial refunds without native select', async () => {
+    const detail: TransactionDetail = {
+      ...tx1,
+      postings: [
+        tx1.postings[0]!,
+        { ...tx1.postings[0]!, account: 'Expenses:Food', account_alias: '餐饮', amount: '100' },
+        tx1.postings[1]!,
+      ],
+      refunds: [],
+      original_transaction: null,
+    }
+    const fetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/v1/transactions?')) {
+        return Response.json({ operating_currency: 'CNY', items: [tx1], next_cursor: null, has_more: false })
+      }
+      if (url === '/api/v1/transactions/tx-1') return Response.json(detail)
+      if (url.startsWith('/api/v1/accounts')) {
+        return Response.json({ version: 'v1', currency: 'CNY', accounts: [] })
+      }
+      return Response.json({})
+    })
+    vi.stubGlobal('fetch', fetch)
+    const pinia = createPinia()
+    usePreferences(pinia).hidden = false
+    const page = mount(TransactionsPage, { global: { plugins: [pinia] }, attachTo: document.body })
+    await flushPromises()
+
+    await page.findAll('tbody tr')[0]!.trigger('click')
+    await flushPromises()
+    const refundBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('记录退款')) as HTMLButtonElement
+    refundBtn.click()
+    await flushPromises()
+    expect(document.body.querySelectorAll('select')).toHaveLength(0)
+    const expenseTrigger = document.body.querySelector('[role="combobox"][aria-label="冲减支出科目"]') as HTMLButtonElement
+    expect(expenseTrigger.textContent).toContain('购物')
+    expenseTrigger.click()
+    await flushPromises()
+    const expenseOptions = [...document.body.querySelectorAll('[role="option"]')].map(o => ({
+      label: o.querySelector('strong')?.textContent ?? '',
+      hint: o.querySelector('small')?.textContent ?? '',
+    }))
+    expect(expenseOptions).toContainEqual({ label: '购物', hint: '支出 · Shopping · 299 CNY' })
+    expect(expenseOptions).toContainEqual({ label: '餐饮', hint: '支出 · Food · 100 CNY' })
   })
 
   it('places 商户与备注 last and renders empty instead of 无备注 when payee and narration are blank', async () => {
