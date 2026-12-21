@@ -1,0 +1,36 @@
+name: Main Branch Guard
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-branch-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify-source-branch:
+    name: Verify PR source branch is release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that PR targets main only from release
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [[ "$HEAD_REPO" != "$BASE_REPO" || "$HEAD_REF" != "release" ]]; then
+            echo "::error::PR targeting '${BASE_REF}' must come from '${BASE_REPO}:release', got '${HEAD_REPO}:${HEAD_REF}'."
+            exit 1
+          fi
+          echo "Allowed: '${HEAD_REPO}:${HEAD_REF}' -> '${BASE_REPO}:${BASE_REF}'."
