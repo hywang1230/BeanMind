@@ -7,7 +7,7 @@ name: Build and Push Docker Image
 on:
   push:
     branches:
-      - main
+      - release
   # 允许手动触发
   workflow_dispatch:
 
@@ -47,12 +47,12 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            # 设置 latest 标签
-            type=raw,value=latest,enable={{is_default_branch}}
+            # 设置 latest 标签（仅 release 分支推送时启用）
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/release' }}
             # 使用 Git SHA 作为标签（短版本）
             type=sha,prefix=,format=short
-            # 使用提交日期作为标签
-            type=raw,value={{date 'YYYYMMDD-HHmmss'}},enable={{is_default_branch}}
+            # 使用提交日期作为标签（仅 release 分支推送时启用）
+            type=raw,value={{date 'YYYYMMDD-HHmmss'}},enable=${{ github.ref == 'refs/heads/release' }}
 
       # 5. 构建并推送 Docker 镜像
       - name: Build and push Docker image
