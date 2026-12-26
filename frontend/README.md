@@ -1,4 +1,4 @@
-# BeanMind Frontend (v5.0.1)
+# BeanMind Frontend (v5.0.3)
 
 Vue 3 + TypeScript + Tailwind CSS v4 + Reka UI + Pinia + Vue Router + Vite PWA 前端（双端自适应、单机无登录、零 AI、零浮点金额运算，依赖版本与脚本以 `package.json` 为准）。
 
