@@ -87,6 +87,9 @@ const sug = ref<Suggestions | null>(null)
 const loadError = ref(false)
 const inactiveHint = ref('')
 const amountInputRef = ref<HTMLInputElement | null>(null)
+const scrollRef = ref<HTMLElement | null>(null)
+const justSaved = ref(false)
+watch(amountExpr, value => { if (value) justSaved.value = false })
 
 const locked = computed(() => phase.value === 'saving' || phase.value === 'unconfirmed')
 watch(locked, value => emit('lock', value), { flush: 'sync' })
@@ -269,11 +272,15 @@ function resetForm() {
   selectedLinks.value = []
   activeTemplateId.value = null
   showMore.value = false
+  showPayeeMenu.value = false
+  justSaved.value = false
   showKeypadMobile.value = true
   splitEnabled.value = false
   splitLegs.value = [{ account: '', amount: '' }, { account: '', amount: '' }]
   showSaveTemplate.value = false
   tplName.value = ''
+  tplKeepAmount.value = true
+  tplPinned.value = true
   tplNotice.value = ''
   inactiveHint.value = ''
 }
@@ -323,10 +330,17 @@ watch(phase, state => {
   if (state !== 'completed') return
   const id = resultId.value
   const usedTpl = !!activeTemplateId.value
-  reset()
+  const previousDay = day.value
+  resetForm()
+  // Changing back to today triggers the day watcher to load that day's accounts.
+  if (day.value === previousDay) reconcileSelectedAccounts()
+  justSaved.value = true
   emit('saved', id)
   if (usedTpl) emit('templateUsed')
-  emit('update:open', false)
+  nextTick(() => {
+    if (scrollRef.value) scrollRef.value.scrollTop = 0
+    amountInputRef.value?.focus({ preventScroll: true })
+  })
 })
 
 function toggleSplit() {
@@ -509,6 +523,8 @@ function onFormAreaInteract(event: Event) {
   if (!isMobile.value || !showKeypadMobile.value) return
   const target = event.target as HTMLElement | null
   if (target?.closest('.amount-box')) return
+  // Keep the button under the finger until the browser dispatches its click.
+  if (event.type !== 'click' && target?.closest('button')) return
   showKeypadMobile.value = false
 }
 
@@ -546,7 +562,7 @@ onBeforeUnmount(() => {
       <DialogDescription class="sr-only">录入支出、收入、转账、跨币种换汇或多腿拆分交易</DialogDescription>
 
       <form class="composer-form" :class="{ 'composer-form-transfer': mode === 'transfer' }" @submit.prevent="save">
-        <div class="composer-scroll" @pointerdown.capture="onFormAreaInteract" @focusin="onFormAreaInteract">
+        <div ref="scrollRef" class="composer-scroll" @pointerdown.capture="onFormAreaInteract" @focusin="onFormAreaInteract" @click.capture="onFormAreaInteract">
           <section v-if="templates.length" class="tpl-strip" aria-label="快捷模板">
             <button v-for="tpl in templates" :key="tpl.id" type="button" class="chip" :class="{ picked: activeTemplateId === tpl.id }" :disabled="locked" @click="applyTemplate(tpl)">
               <Zap :size="13" />
@@ -566,7 +582,7 @@ onBeforeUnmount(() => {
               <label class="amount-label">
                 <span class="amount-caption-row">
                   <span>{{ isCrossCurrency ? '转出本金' : '金额' }} ({{ currency }})</span>
-                  <small class="amount-hint">支持 12.5+8</small>
+                  <small class="amount-hint" role="status">{{ justSaved ? '已保存，可继续记账' : '支持 12.5+8' }}</small>
                 </span>
                 <input
                   ref="amountInputRef"

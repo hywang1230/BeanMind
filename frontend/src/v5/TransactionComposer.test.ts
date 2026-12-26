@@ -159,6 +159,56 @@ describe('TransactionComposer', () => {
     expect(wrapper.emitted('saved')).toEqual([['tx-1']])
   })
 
+  it('stays open after saving a preset and starts a fresh transaction with a new operation id', async () => {
+    const { wrapper, fetch } = await mountComposer([coffeeTpl], coffeeTpl)
+    const form = document.querySelector<HTMLFormElement>('.composer-form')!
+    const amount = form.querySelector<HTMLInputElement>('[aria-label="金额"]')!
+    const scroll = form.querySelector<HTMLElement>('.composer-scroll')!
+    scroll.scrollTop = 100
+    form.requestSubmit()
+    await flushPromises()
+
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    expect(wrapper.emitted('templateUsed')).toHaveLength(1)
+    expect(scroll.scrollTop).toBe(0)
+    expect(document.activeElement).toBe(amount)
+    expect(amount.value).toBe('')
+    expect(form.querySelector<HTMLInputElement>('[aria-label="备注"]')!.value).toBe('')
+    expect(form.querySelector('.chip.picked')).toBeNull()
+    expect(form.querySelector('.more-panel')).toBeNull()
+    expect(form.querySelector<HTMLButtonElement>('.submit-btn')!.disabled).toBe(true)
+    expect(form.textContent).toContain('已保存，可继续记账')
+
+    amount.value = '10'
+    amount.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect(form.textContent).not.toContain('已保存，可继续记账')
+    form.requestSubmit()
+    await flushPromises()
+    const posts = fetch.mock.calls.filter(c => c[0] === '/api/v1/transactions')
+    expect(posts).toHaveLength(2)
+    expect(posts[1]![1].headers['X-Operation-Id']).not.toBe(posts[0]![1].headers['X-Operation-Id'])
+    const payload = JSON.parse(posts[1]![1].body)
+    expect(payload).toMatchObject({ amount: '10.00', narration: '', tx_kind: 'expense' })
+    expect(payload).not.toHaveProperty('template_id')
+    expect(payload).not.toHaveProperty('payee')
+    expect(wrapper.emitted('templateUsed')).toHaveLength(1)
+    expect(wrapper.emitted('saved')).toHaveLength(2)
+    document.querySelector<HTMLButtonElement>('[aria-label="关闭记账"]')!.click()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('keeps the draft on a failed save', async () => {
+    const { wrapper, fetch } = await mountComposer([coffeeTpl], coffeeTpl)
+    fetch.mockResolvedValueOnce(Response.json({ code: 'INVALID_AMOUNT' }, { status: 422 }))
+    document.querySelector<HTMLFormElement>('.composer-form')!.requestSubmit()
+    await flushPromises()
+    expect(document.body.textContent).toContain('未保存交易')
+    expect(document.querySelector<HTMLInputElement>('[aria-label="金额"]')!.value).toBe('32.00')
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+  })
+
   it('applies template, expands cross-currency @@ with eligible fee accounts only, and supports split', async () => {
     const { fetch } = await mountComposer([coffeeTpl], coffeeTpl)
     const amountInput = document.body.querySelector('input[aria-label="金额"]') as HTMLInputElement
@@ -266,6 +316,8 @@ describe('TransactionComposer', () => {
     expect(fetch.mock.calls.some(c => c[0] === `/api/v1/system/operations/${capturedOp}`)).toBe(true)
     expect(wrapper.emitted('lock')).toContainEqual([false])
     expect(wrapper.emitted('saved')).toEqual([['tx-recovered']])
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    expect(amountInput.value).toBe('')
   })
   it('uses dedicated transfer layout with primary amount/date row, account cards, and full-width more toggle', async () => {
     await mountComposer()
@@ -334,7 +386,7 @@ describe('TransactionComposer', () => {
     expect(dateField.querySelector('.date-display')?.textContent?.trim()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   })
 
-  it('uses custom keypad instead of system keyboard on mobile and auto-collapses when leaving amount area', async () => {
+  function useMobileViewport() {
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
       matches: true,
       media: '(max-width: 767px)',
@@ -345,6 +397,31 @@ describe('TransactionComposer', () => {
       removeListener: vi.fn(),
       dispatchEvent: vi.fn(),
     })))
+  }
+
+  it('selects mobile shortcuts and collapses the keypad in one tap without moving buttons on press', async () => {
+    useMobileViewport()
+    await mountComposer()
+    const keypad = document.querySelector('.keypad-wrap')!
+    const amount = document.querySelector<HTMLInputElement>('[aria-label="金额"]')!
+    for (const group of ['常用分类', '常用账户']) {
+      amount.click()
+      await flushPromises()
+      const button = document.querySelector<HTMLButtonElement>(`[aria-label="${group}"] .pill:not(.picked)`)!
+      button.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      button.focus()
+      await flushPromises()
+      expect(keypad.classList.contains('mobile-sticky')).toBe(true)
+      expect(button.classList.contains('picked')).toBe(false)
+      button.click()
+      await flushPromises()
+      expect(button.classList.contains('picked')).toBe(true)
+      expect(keypad.classList.contains('mobile-sticky')).toBe(false)
+    }
+  })
+
+  it('uses custom keypad instead of system keyboard on mobile and auto-collapses when leaving amount area', async () => {
+    useMobileViewport()
     await mountComposer()
 
     const amountInput = document.body.querySelector('input[aria-label="金额"]') as HTMLInputElement
