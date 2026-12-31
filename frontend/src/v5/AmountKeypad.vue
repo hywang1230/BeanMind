@@ -5,6 +5,7 @@ import { appendAmountKey, type AmountKey } from '../utils/amountExpression'
 const props = defineProps<{
   modelValue: string
   disabled?: boolean
+  allowNegative?: boolean
   submitLabel?: string
   canSubmit?: boolean
 }>()
@@ -13,9 +14,16 @@ const emit = defineEmits<{
   submit: []
 }>()
 
+function toggleSign() {
+  // Negate every term, not just the first operand of a sum.
+  const expr = props.modelValue
+  const signed = /^[+-]/.test(expr) ? expr : '+' + expr
+  emit('update:modelValue', signed.replace(/[+-]/g, op => op === '+' ? '-' : '+').replace(/^\+/, ''))
+}
+
 function press(key: AmountKey) {
   if (props.disabled) return
-  emit('update:modelValue', appendAmountKey(props.modelValue, key, { allowNegative: false }))
+  emit('update:modelValue', appendAmountKey(props.modelValue, key, { allowNegative: !!props.allowNegative }))
 }
 </script>
 
@@ -38,7 +46,8 @@ function press(key: AmountKey) {
 
     <button type="button" :disabled="disabled" @click="press('.')">.</button>
     <button type="button" :disabled="disabled" @click="press('0')">0</button>
-    <button type="button" class="primary submit" :disabled="disabled || !canSubmit" @click="emit('submit')">
+    <button v-if="allowNegative" type="button" class="op" aria-label="切换正负号" :disabled="disabled" @click="toggleSign">±</button>
+    <button type="button" class="primary submit" :class="{ wide: !allowNegative }" :disabled="disabled || !canSubmit" @click="emit('submit')">
       {{ submitLabel || '保存' }}
     </button>
   </div>
@@ -49,6 +58,7 @@ function press(key: AmountKey) {
 .keypad button { min-height:46px; font-size:18px; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:12px; font-weight:600; touch-action:manipulation; }
 .keypad button:hover:not(:disabled) { background:var(--soft); color:var(--accent); }
 .keypad .op { color:var(--accent); font-size:20px; }
-.keypad .submit { grid-column:span 2; background:var(--accent); color:var(--on); border-color:var(--accent); font-size:16px; }
+.keypad .submit { padding-inline:2px; background:var(--accent); color:var(--on); border-color:var(--accent); font-size:16px; }
+.keypad .submit.wide { grid-column:span 2; }
 .keypad .submit:hover:not(:disabled) { opacity:.92; background:var(--accent); color:var(--on); }
 </style>

@@ -77,7 +77,7 @@ class TransactionCreate(BaseModel):
     ) = None
     debit: str | None = None
     credit: str | None = None
-    amount: PositiveAmount | None = None
+    amount: SignedAmount | None = None
     currency: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9]{0,23}$")
     postings: list[PostingInput] | None = Field(default=None, min_length=2, max_length=50)
     template_id: str | None = Field(default=None, max_length=64)

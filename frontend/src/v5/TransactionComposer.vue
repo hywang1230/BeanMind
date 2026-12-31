@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BookmarkPlus, Calculator, Calendar, ChevronDown, ChevronRight, Plus, Trash2, X, Zap } from 'lucide-vue-next'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { evaluateAmountExpression } from '../utils/amountExpression'
-import { addAmounts, isPositive, quantizeAmount } from '../utils/decimal'
+import { addAmounts, isPositive, isZero, quantizeAmount } from '../utils/decimal'
 import { accountOptionLabel, accountSelectOptions, type Account, type AccountList } from './accounts'
 import AmountKeypad from './AmountKeypad.vue'
 import AppleSelect, { type SelectOption } from './AppleSelect.vue'
@@ -146,7 +146,7 @@ const hasExpressionOp = computed(() => /[+-]/.test(amountExpr.value.slice(1)))
 const evaluatedAmount = computed(() => {
   if (!amountExpr.value.trim()) return ''
   return evaluateAmountExpression(amountExpr.value, {
-    allowNegative: false,
+    allowNegative: mode.value !== 'transfer',
     fractionDigits: precisionOf(currency.value),
   })
 })
@@ -399,7 +399,7 @@ const canSubmit = computed(() => {
   if (splitEnabled.value) {
     return !!buildSplitPostings(mode.value, funding.value, splitLegs.value, currency.value, precisionOf(currency.value))
   }
-  return !!category.value && isPositive(evaluatedAmount.value)
+  return !!category.value && !!evaluatedAmount.value && !isZero(evaluatedAmount.value)
 })
 
 function toggleTagOrLink(kind: 'tag' | 'link', slugVal: string) {
@@ -887,6 +887,7 @@ onBeforeUnmount(() => {
             v-if="!splitEnabled"
             v-model="amountExpr"
             :disabled="locked"
+            :allow-negative="mode !== 'transfer'"
             :can-submit="canSubmit"
             :submit-label="phase === 'saving' ? '保存中…' : '保存记账'"
             @submit="save"
