@@ -494,7 +494,12 @@ function close() {
                   :disabled="locked || isConflict"
                 />
                 <input v-model="p.amount" type="text" inputmode="decimal" :aria-label="`编辑分录金额 ${i + 1}`" required />
-                <span class="curr">{{ p.currency }}</span>
+                <span class="curr">
+                  <button v-if="detail.tx_kind === 'expense' || detail.tx_kind === 'income'"
+                    type="button" :aria-label="`切换分录正负号 ${i + 1}`"
+                    @click="p.amount = p.amount.startsWith('-') ? p.amount.slice(1) : '-' + p.amount">±</button>
+                  {{ p.currency }}
+                </span>
               </div>
             </div>
           </fieldset>

@@ -47,6 +47,18 @@ def _snapshot(db):
     return meta["projection_version"], meta["operating_currency"]
 
 
+def _validate_simple_amount(amount: Decimal, debit: str, credit: str, kind: str | None) -> None:
+    if not amount.is_finite() or not amount or debit == credit:
+        raise ValueError("Invalid simple transaction")
+    if amount > 0:
+        return
+    funding = ("Assets:", "Liabilities:")
+    expense = debit.startswith("Expenses:") and credit.startswith(funding)
+    income = debit.startswith(funding) and credit.startswith("Income:")
+    if not ((expense and kind in (None, "expense")) or (income and kind in (None, "income"))):
+        raise ValueError("Negative amount requires a simple expense or income")
+
+
 def create_transaction(
     writer: LedgerTransactionCoordinator,
     operation_id: UUID,
@@ -110,8 +122,7 @@ def create_transaction(
             amt = Decimal(amount)
         except InvalidOperation as exc:
             raise ValueError("Invalid decimal amount") from exc
-        if amt <= 0 or debit == credit:
-            raise ValueError("Invalid simple transaction")
+        _validate_simple_amount(amt, debit, credit, tx_kind)
         result = writer.append_transaction(
             operation_id,
             day,
@@ -794,8 +805,7 @@ def update_transaction(
                 if not all(v is not None for v in (debit, credit, amount, currency)):
                     raise ValueError("Missing simple fields")
                 dec = Decimal(amount)
-                if dec <= 0 or debit == credit:
-                    raise ValueError("Invalid simple amount")
+                _validate_simple_amount(dec, debit, credit, tx_kind)
                 raw_postings = [
                     {"account": debit, "amount": format(dec, "f"), "currency": currency},
                     {"account": credit, "amount": format(dec.copy_negate(), "f"), "currency": currency},

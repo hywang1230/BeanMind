@@ -133,6 +133,27 @@ describe('TransactionComposer', () => {
     return { wrapper, fetch }
   }
 
+  it('rejects negative zero and flips the entire expression for signed expenses', async () => {
+    const { fetch } = await mountComposer()
+    const form = document.body.querySelector<HTMLFormElement>('form.composer-form')!
+    const input = form.querySelector<HTMLInputElement>('[aria-label="金额"]')!
+    const toggle = form.querySelector<HTMLButtonElement>('[aria-label="切换正负号"]')!
+    input.value = '-0.00'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect(toggle.parentElement!.querySelector('button.submit')!.hasAttribute('disabled')).toBe(true)
+    input.value = '10+2.34'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    toggle.click()
+    await flushPromises()
+    expect(input.value).toBe('-10-2.34')
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    const call = fetch.mock.calls.find(c => c[0] === '/api/v1/transactions')!
+    expect(JSON.parse(call[1].body)).toMatchObject({ tx_kind: 'expense', amount: '-12.34' })
+  })
+
   it('evaluates amount expressions and submits simple expense with X-Operation-Id', async () => {
     const { wrapper, fetch } = await mountComposer()
     const amountInput = document.body.querySelector('input[aria-label="金额"]') as HTMLInputElement

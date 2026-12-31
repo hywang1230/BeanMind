@@ -52,6 +52,33 @@ def _setup_client(tmp_path):
     return client, root, proj
 
 
+def test_signed_expense_income_and_transfer_guard(tmp_path):
+    client, _, _ = _setup_client(tmp_path)
+    url = "/api/v1/transactions"
+    wallet = "Assets:Wallet:Alipay"
+    for kind, debit, credit in (
+        ("expense", "Expenses:Food", wallet),
+        ("income", wallet, "Income:Salary"),
+    ):
+        body = dict(day="2026-12-10", tx_kind=kind, debit=debit, credit=credit,
+                    amount="-12.34", currency="CNY")
+        created = client.post(url, headers={"X-Operation-Id": str(uuid4())}, json=body)
+        assert created.status_code == 200
+        path = f"{url}/{created.json()['result_id']}"
+        detail = client.get(path).json()
+        assert detail["tx_kind"] == kind
+        assert {p["account"]: p["amount"] for p in detail["postings"]} == {
+            debit: "-12.34", credit: "12.34",
+        }
+        headers = {"X-Operation-Id": str(uuid4()), "If-Match": detail["content_hash"]}
+        assert client.put(path, headers=headers, json={**body, "amount": "-1.25"}).status_code == 200
+        assert client.get(path).json()["postings"][0]["amount"] == "-1.25"
+    for changes in ({"amount": "-0.00"}, {"tx_kind": "transfer"},
+                    {"credit": "Assets:Bank:Savings", "tx_kind": "transfer"}):
+        rejected = client.post(url, headers={"X-Operation-Id": str(uuid4())}, json={**body, **changes})
+        assert rejected.status_code in (400, 422)
+
+
 def test_simple_and_split_transactions_and_idempotency(tmp_path):
     client, root, proj = _setup_client(tmp_path)
     op = str(uuid4())
