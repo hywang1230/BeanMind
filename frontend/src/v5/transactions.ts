@@ -277,20 +277,22 @@ export const TX_KIND_LABELS: Record<string, string> = {
 export function txPrimaryAmount(tx: TransactionView): { amount: string; currency: string; sign: '-' | '+' | '' } {
   const { postings, tx_kind } = tx
   if (!postings.length) return { amount: '0', currency: 'CNY', sign: '' }
-  if (tx_kind === 'expense' || tx_kind === 'split') {
+  if (tx_kind === 'expense' || tx_kind === 'income') {
+    const root = tx_kind === 'expense' ? 'Expenses' : 'Income'
+    const legs = postings.filter(p => p.root_type === root)
+    const currency = legs[0]?.currency
+    if (currency) {
+      const net = legs.filter(p => p.currency === currency).reduce((sum, p) => addAmounts(sum, p.amount), '0')
+      const amount = tx_kind === 'expense' ? net : negateAmount(net)
+      return { amount, currency, sign: amount.startsWith('-') ? '' : tx_kind === 'expense' ? '-' : '+' }
+    }
+  }
+  if (tx_kind === 'split') {
     const exp = postings.filter(p => p.root_type === 'Expenses' && isPositive(p.amount))
     if (exp.length) {
       const curr = exp[0]!.currency
       const sum = exp.filter(p => p.currency === curr).reduce((acc, p) => addAmounts(acc, p.amount), '0')
       return { amount: sum, currency: curr, sign: '-' }
-    }
-  }
-  if (tx_kind === 'income') {
-    const inc = postings.filter(p => p.root_type === 'Income' && p.amount.startsWith('-'))
-    if (inc.length) {
-      const curr = inc[0]!.currency
-      const sum = inc.filter(p => p.currency === curr).reduce((acc, p) => addAmounts(acc, p.amount.slice(1)), '0')
-      return { amount: sum, currency: curr, sign: '+' }
     }
   }
   if (tx_kind === 'refund') {
@@ -336,7 +338,7 @@ export function txToPresetTemplate(tx: TransactionView): TemplateRecord {
     tx_kind: kind,
     payload: {
       category: kind === 'income' ? inc?.account : kind === 'expense' ? exp?.account : undefined,
-      account: kind === 'income' ? to?.account : from?.account,
+      account: kind === 'income' ? (to ?? from)?.account : kind === 'expense' ? (from ?? to)?.account : from?.account,
       to_account: kind === 'transfer' ? to?.account : undefined,
       amount: primary.amount,
       currency: primary.currency,
