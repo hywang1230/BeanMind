@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import AppleSelect, { type SelectOption } from './AppleSelect.vue'
 import { accountSelectOption, type Account } from './accounts'
 
@@ -12,6 +12,36 @@ const options: SelectOption[] = [
 enableAutoUnmount(afterEach)
 
 describe('AppleSelect', () => {
+  it('keeps search visible when the keyboard shrinks and pans the viewport', async () => {
+    const viewport = Object.assign(new EventTarget(), { offsetTop: 0, height: 800 })
+    vi.stubGlobal('visualViewport', viewport)
+    try {
+      const wrapper = mount(AppleSelect, { props: { modelValue: '', options }, attachTo: document.body })
+      const trigger = wrapper.get('button')
+      vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 300, 320, 44))
+      await trigger.trigger('click')
+      await flushPromises()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.setValue('银行')
+      const panel = wrapper.get<HTMLElement>('.as-panel').element
+      viewport.height = 400
+      viewport.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(panel.style.bottom).toBe((window.innerHeight - 294) + 'px')
+      expect(panel.style.maxHeight).toBe('286px')
+      viewport.offsetTop = 380
+      viewport.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      expect(panel.style.top).toBe('388px')
+      expect(panel.style.bottom).toBe('')
+      expect(document.activeElement).toBe(input.element)
+      expect(input.element.value).toBe('银行')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('formats accounts with a friendly primary name and compact path hint', () => {
     const card: Pick<Account, 'name' | 'alias' | 'kind'> = {
       name: 'Liabilities:XYK-信用卡:招行:经典白', alias: '经典白', kind: 'credit',
