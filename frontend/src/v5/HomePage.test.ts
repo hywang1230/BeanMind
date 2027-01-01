@@ -135,7 +135,7 @@ describe('HomePage recent transactions', () => {
         mocks: { $router: { push: vi.fn() } },
         provide: {
           [SHELL_KEY]: {
-            appVersion: ref('5.0.4'),
+            appVersion: ref('5.0.5'),
             templates: ref([]),
             ledgerTick: ref(0),
             lastNotice: ref(''),

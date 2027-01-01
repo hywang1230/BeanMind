@@ -65,7 +65,7 @@ function updatePosition() {
   if (!trigger) return
   const rect = trigger.getBoundingClientRect()
   const vw = window.innerWidth
-  const vh = window.innerHeight
+  const viewport = window.visualViewport
   const margin = 8
   const gap = 6
   const maxWidth = Math.max(200, vw - margin * 2)
@@ -73,19 +73,24 @@ function updatePosition() {
   let left = rect.left
   if (left + width > vw - margin) left = vw - margin - width
   if (left < margin) left = margin
-  const spaceBelow = vh - rect.bottom - gap - margin
-  const spaceAbove = rect.top - gap - margin
+  // iOS may pan the visual viewport without resizing the layout viewport.
+  const start = (viewport?.offsetTop ?? 0) + margin
+  const end = start + Math.max(0, (viewport?.height ?? window.innerHeight) - 2 * margin)
+  const below = Math.max(start, rect.bottom + gap)
+  const above = Math.min(end, rect.top - gap)
+  const spaceBelow = end - below
+  const spaceAbove = above - start
   const openUp = spaceBelow < 180 && spaceAbove > spaceBelow
   const available = openUp ? spaceAbove : spaceBelow
-  const maxHeight = Math.max(120, Math.min(320, available))
+  const maxHeight = Math.min(end - start, 320, Math.max(120, available))
   panelStyle.value = {
     position: 'fixed',
     left: `${Math.round(left)}px`,
     width: `${Math.round(width)}px`,
     maxHeight: `${Math.round(maxHeight)}px`,
     ...(openUp
-      ? { bottom: `${Math.round(vh - rect.top + gap)}px` }
-      : { top: `${Math.round(rect.bottom + gap)}px` }),
+      ? { bottom: `${Math.round(window.innerHeight - Math.max(above, start + maxHeight))}px` }
+      : { top: `${Math.round(Math.min(below, end - maxHeight))}px` }),
   }
 }
 
@@ -95,12 +100,16 @@ function onDocumentPointerDown(event: Event) {
 
 function addListeners() {
   window.addEventListener('resize', updatePosition)
+  window.visualViewport?.addEventListener('resize', updatePosition)
+  window.visualViewport?.addEventListener('scroll', updatePosition)
   window.addEventListener('scroll', updatePosition, true)
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
 }
 
 function removeListeners() {
   window.removeEventListener('resize', updatePosition)
+  window.visualViewport?.removeEventListener('resize', updatePosition)
+  window.visualViewport?.removeEventListener('scroll', updatePosition)
   window.removeEventListener('scroll', updatePosition, true)
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
 }
@@ -151,8 +160,13 @@ function moveActive(step: number) {
 
 function scrollActiveIntoView() {
   nextTick(() => {
-    const el = listRef.value?.querySelector<HTMLElement>('.as-option.active')
-    el?.scrollIntoView?.({ block: 'nearest' })
+    const list = listRef.value
+    const el = list?.querySelector<HTMLElement>('.as-option.active')
+    if (!list || !el) return
+    const bounds = list.getBoundingClientRect()
+    const item = el.getBoundingClientRect()
+    if (item.top < bounds.top) list.scrollTop += item.top - bounds.top
+    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom
   })
 }
 
